@@ -1,5 +1,9 @@
 namespace patentls
 
+priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
+    diagnostics_for(draft, "untitled:claims")
+}
+
 test "later headings resolve earlier explicit links, numbering gaps alone are quiet" {
     let draft = us("1. A hinge according to claim 14.\n14. A lock.")
     assert diagnostics(draft).is_empty()

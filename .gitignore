@@ -5,3 +5,5 @@ node_modules/
 /dist/
 /heme-patent-lsp
 /editors/vscode/bin/
+
+/editors/vscode/LICENSE.txt

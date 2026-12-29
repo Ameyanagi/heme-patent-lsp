@@ -135,3 +135,17 @@ test "an incremental line break moves the diagnostic without creating another cl
     let uses = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
     assert uses.len() == 1 && uses[0].range == moved[0].range
 }
+
+test "duplicate claim warnings point to the earlier heading when supported" {
+    let s = server()
+    let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
+    let _ = s.handle(init)?
+    let _ = s.handle(READY)?
+    let request = OPEN.replace("2. 💡 of claim 9.", "1. A duplicate.")
+    let findings = published(s.handle(request)?)?
+    assert findings.len() == 1 && findings[0].code == .Some("duplicate-claim")
+    assert findings[0].related_information.len() == 1
+    let first = findings[0].related_information[0].location
+    assert first.uri == "file:///lamp.uspat" && first.range.start.line == 0 && first.range.end.character == 1
+    assert findings[0].range.start.line == 1
+}

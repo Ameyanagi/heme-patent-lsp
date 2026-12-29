@@ -52,7 +52,7 @@ The source formats are informed by the examples in [USPTO MPEP §608.01(n)](http
 | Code | Meaning |
 | --- | --- |
 | `missing-claim` | The target has no heading here. Ranges report the first absent number. |
-| `duplicate-claim` | A heading number occurred earlier in the draft. |
+| `duplicate-claim` | A heading number occurred earlier in the draft. The warning links to the first heading in VS Code. |
 | `repeated-reference` | The same printed number occurs in separate entries of one list. |
 | `self-reference` | A claim references its own number, directly or in a range. |
 | `reversed-range` | A range's first endpoint exceeds its last. |
@@ -83,3 +83,7 @@ The seed sweep runs just the randomized tests. The ordinary run covers the remai
 Both editor tests use disposable profiles and open synthetic files in Restricted Mode. The first links the built source extension into an empty extension directory and opens the US draft first. The second uses the VS Code CLI to install the VSIX into a fresh profile and opens the Japanese draft first. The tests check automatic activation, the server's executable and working directory, the outline and navigation, and live repairs to both drafts. A separate development extension containing only metadata hosts the tests.
 
 For a different LSP client, use `scripts/fetch.sh` followed by `blood build --frozen --release -o heme-patent-lsp`. Start that executable over stdio with one of the language IDs above. The Heme API is experimental. The [manifest](package.blood) and [lock](package.lock) pin an exact public Git revision.
+
+## License
+
+You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. Third-party components retain their own licenses. See [third-party notices](THIRD-PARTY-NOTICES.md).

@@ -5,8 +5,9 @@
   "version": "0.1.0",
   "publisher": "heme-local",
   "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "repository": { "type": "git", "url": "https://github.com/Ameyanagi/heme-patent-lsp.git" },
-  "files": ["extension.cjs", "language-configuration.json", "bin/heme-patent-lsp", "node_modules/**"],
+  "files": ["LICENSE.txt", "extension.cjs", "language-configuration.json", "bin/heme-patent-lsp", "node_modules/**"],
   "engines": {
     "vscode": "^1.91.0"
   },

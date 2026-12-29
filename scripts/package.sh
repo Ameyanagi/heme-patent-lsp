@@ -10,9 +10,25 @@ scripts/build.sh
 mkdir -p dist
 archive="$PWD/dist/heme-patent-linux-x64.vsix"
 (
+  # VS Code exposes this text in the extension details. Keep the two
+  # original-code licenses distinct from upstream notices.
+  license_file="$PWD/editors/vscode/LICENSE.txt"
+  if [[ -e "$license_file" ]]; then
+    echo "A generated license file is already present" >&2
+    exit 1
+  fi
+  trap 'rm -f "$license_file"' EXIT
+  {
+    printf '%s\n\n' "SPDX-License-Identifier: MIT OR Apache-2.0" \
+      "Original code is available under either of the following licenses, at your option."
+    cat LICENSE-MIT LICENSE-APACHE
+    printf '\n\n'
+    cat THIRD-PARTY-NOTICES.md
+  } > "$license_file"
   cd editors/vscode
-  node_modules/.bin/vsce package --target linux-x64 --skip-license --out "$archive"
+  node_modules/.bin/vsce package --target linux-x64 --out "$archive"
 )
 unzip -p "$archive" extension/bin/heme-patent-lsp | cmp - editors/vscode/bin/heme-patent-lsp
 unzip -p "$archive" extension/extension.cjs | cmp - editors/vscode/extension.cjs
 unzip -p "$archive" extension/node_modules/vscode-languageclient/package.json >/dev/null
+unzip -p "$archive" extension/LICENSE.txt | grep -F "MIT OR Apache-2.0" >/dev/null

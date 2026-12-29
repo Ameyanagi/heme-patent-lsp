@@ -79,7 +79,7 @@ priv fn check_link(style: Style, ends: Map<u64, u64>, link: Link) -> Option<heme
     .None
 }
 
-priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
+priv fn diagnostics_for(draft: Draft, uri: str) -> Vec<heme.Diagnostic> from {} {
     let jp = draft.style is .Jp
     let out: Vec<heme.Diagnostic> = []
     if draft.limited {
@@ -97,7 +97,12 @@ priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
         let line = first.range.start.line + 1
         let message = if jp { "$nameの見出しは${line}行目にもあります。" }
             else { "$name already has a heading on line $line." }
-        out.push(issue(mark.range, "duplicate-claim", move message, .Warning))
+        let warning = issue(mark.range, "duplicate-claim", move message, .Warning)
+        warning.related_information.push(heme.RelatedInformation {
+            location: heme.Location { uri: uri.clone(), range: first.range }
+            message: if jp { "最初の見出し" } else { "First heading" }
+        })
+        out.push(move warning)
         if out.len() > 100 { break }
     }
     let ends = run_ends(draft)

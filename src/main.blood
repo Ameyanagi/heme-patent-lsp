@@ -12,7 +12,7 @@ priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client
         else if doc.language_id() == JP_LANGUAGE { .Jp }
         else { client.publish_diagnostics(doc, move []); return }
     let draft = parse(doc, style)
-    client.publish_diagnostics(doc, diagnostics(draft))
+    client.publish_diagnostics(doc, diagnostics_for(draft, doc.uri().to_owned()))
     session.drafts.insert(doc.uri().to_owned(), move draft)
 }
 
@@ -99,6 +99,7 @@ priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, 
 
 priv fn server() -> heme.Server<Session> {
     let handlers = heme.Handlers<Session> {
+        server_info: .Some(heme.ServerInfo { name: "Heme Patent" })
         analyze: .Some(analyze)
         removed: .Some(removed)
         hover: .Some(hover)

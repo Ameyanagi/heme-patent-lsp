@@ -79,6 +79,12 @@ async function exercise(sample, doc) {
 
   await edit(outline[4].selectionRange, sample.repair)
   await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'duplicate-claim'), 'Expected a duplicate heading warning')
+  const duplicate = diagnostics(doc).find(d => codeOf(d) === 'duplicate-claim')
+  assert.equal(duplicate.relatedInformation?.length, 1)
+  const original = duplicate.relatedInformation[0]
+  assert.equal(original.location.uri.toString(), uri.toString())
+  assert.ok(original.location.range.isEqual(outline[1].selectionRange))
+  assert.equal(original.message, sample.ext === 'jppat' ? '最初の見出し' : 'First heading')
   assert.equal((await run('Definition', uri, warning.range.start)).length, 2)
   await edit(outline[4].selectionRange, sample.last)
   await waitFor(() => diagnostics(doc).length === 0, 'Expected a repaired draft to be quiet')

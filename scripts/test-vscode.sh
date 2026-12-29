@@ -27,7 +27,19 @@ JSON
 export MESA_SHADER_CACHE_DISABLE=true
 export XDG_CACHE_HOME="$profile/cache"
 export XDG_STATE_HOME="$profile/state"
-code="${VSCODE_BIN:-code}"
+# A terminal launched by VS Code inherits CLI hooks. Keep this test in its
+# own profile, and run the Electron executable so Xvfb lives until exit.
+unset ELECTRON_RUN_AS_NODE VSCODE_IPC_HOOK_CLI VSCODE_PORTABLE
+if ! editor=$(command -v -- "${VSCODE_BIN:-code}"); then
+  echo "VS Code not found. Set VSCODE_BIN to the Linux executable or its bin/code launcher." >&2
+  exit 1
+fi
+editor=$(readlink -f -- "$editor")
+if [[ "$editor" == */bin/code && -x "${editor%/bin/code}/code" ]]; then
+  editor="${editor%/bin/code}/code"
+fi
+cli=$editor
+if [[ -x "$(dirname "$editor")/bin/code" ]]; then cli="$(dirname "$editor")/bin/code"; fi
 profile_args=(--user-data-dir="$profile/data" --extensions-dir="$profile/extensions" --disable-telemetry)
 # A development extension can bypass Restricted Mode. The test driver has
 # only metadata; the actual client is a regular extension in a fresh profile.
@@ -41,9 +53,7 @@ cat > "$profile/driver/package.json" <<'JSON'
 JSON
 id=$(node -p "const pkg = require('./editors/vscode/package.json'); pkg.publisher + '.' + pkg.name")
 if [[ "${1:-}" == --packaged ]]; then
-  cli="$code"
-  if [[ "$code" == */* && -x "$(dirname "$code")/bin/code" ]]; then cli="$(dirname "$code")/bin/code"; fi
-  timeout 60s "$cli" "${profile_args[@]}" --install-extension "$PWD/dist/heme-patent-linux-x64.vsix"
+  timeout 60s "${VSCODE_CLI:-$cli}" "${profile_args[@]}" --install-extension "$PWD/dist/heme-patent-linux-x64.vsix" </dev/null
   installed=("$profile/extensions/$id"-*)
   test "${#installed[@]}" -eq 1
   export PATENT_TEST_EXTENSION="${installed[0]}"
@@ -60,9 +70,12 @@ display=()
 if [[ -z "${DISPLAY:-}" ]]; then
   display=(xvfb-run -a)
 fi
-timeout 90s "${display[@]}" "$code" "${profile_args[@]}" --disable-gpu \
+timeout 90s "${display[@]}" "$editor" "${profile_args[@]}" --disable-gpu \
   --skip-welcome --skip-release-notes \
   --extensionDevelopmentPath="$profile/driver" \
   --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-  "$PATENT_TEST_SAMPLES" 2>&1 | tee "$profile/run.log"
-grep -Fq 'Heme Patent passed' "$profile/run.log"
+  "$PATENT_TEST_SAMPLES" </dev/null 2>&1 | tee "$profile/run.log"
+grep -Fq 'Heme Patent passed' "$profile/run.log" || {
+  echo "VS Code exited without the patent test result. Check VSCODE_BIN ($editor)." >&2
+  exit 1
+}
