@@ -158,7 +158,7 @@ priv fn comma_alternatives(s: str, digits: u64) -> bool {
         if us_conjunction(s, join) is .Some(end) {
             let start = spaces(s, end)
             if start == s.len() || folded_at(s, start, "claim") { return true }
-            return number(s, start) is .Some(last) && bare_continuation(.Us, s, last)
+            return number(s, start) is .Some(last) && bare_continuation(.Us, s, last, .Alternative)
         }
     }
     false
@@ -202,10 +202,38 @@ priv fn symbolic_range(s: str, at: u64) -> Option<u64> {
     }
 }
 
+// Look through one proposed interval before committing its first item.
+// In "claim 1 and 20–30 mm", neither 20 nor 30 is a separate citation.
+priv fn bare_continuation(style: Style, s: str, n: Number, part: Part) -> bool {
+    if part == .Alternative && range_operator(style, s, n.end) is .Some(after) {
+        let next = spaces(s, after)
+        if digit(s, next).is_some() {
+            return number(s, next) is .Some(last) && citation_suffix(style, s, last, .Endpoint)
+        }
+    }
+    citation_suffix(style, s, n, part)
+}
+
+// A double quote can also denote inches. Look for an opening quotation
+// around a nearby claim phrase before accepting it as closing punctuation.
+priv fn quoted_claim(s: str, at: u64, opener: str) -> bool {
+    let limit = at - std.num.min(at, 256)
+    let cursor = at
+    while cursor > limit {
+        cursor = s.floor_char_boundary(cursor - 1)
+        if s.matches_at(cursor, opener) {
+            let quoted: view str = s[cursor + opener.len()..at]
+            let .Ok(_) = try quoted.find_fold_from("claim", 0) else { return false }
+            return true
+        }
+    }
+    false
+}
+
 // A separator can also introduce a quantity ("and 12 screws", "to 10 mm").
 // Demand evidence for an unlabelled continuation. Repeating the claim keyword
 // is always explicit, regardless of the prose immediately after the number.
-priv fn bare_continuation(style: Style, s: str, n: Number) -> bool {
+priv fn citation_suffix(style: Style, s: str, n: Number, part: Part) -> bool {
     let at = spaces(s, n.end)
     if at == s.len() { return true }
     let c = s.byte(at)
@@ -217,46 +245,57 @@ priv fn bare_continuation(style: Style, s: str, n: Number) -> bool {
     if style is .Jp {
         return s.matches_at(at, "、") || s.matches_at(at, "。") || s.matches_at(at, "，") ||
             s.matches_at(at, "）") || s.matches_at(at, "；") || s.matches_at(at, "に") ||
+            s.matches_at(at, "」") || s.matches_at(at, "』") || s.matches_at(at, "で") ||
             s.matches_at(at, "の") || s.matches_at(at, "を") || s.matches_at(at, "と") ||
             s.matches_at(at, "記載") || s.matches_at(at, "まで") || s.matches_at(at, "から") ||
-            s.matches_at(at, "乃至") || s.matches_at(at, "ないし") || jp_alternative(s, at).is_some()
+            s.matches_at(at, "乃至") || s.matches_at(at, "ないし") || s.matches_at(at, "いずれか") ||
+            s.matches_at(at, "何れか") || jp_alternative(s, at).is_some()
     }
+    if c == 0x22 || c == 0x27 { return quoted_claim(s, at, s[at..at + 1]) }
+    if s.matches_at(at, "”") { return quoted_claim(s, at, "“") }
+    if s.matches_at(at, "’") { return quoted_claim(s, at, "‘") }
     if c == '(' { return status(s, at).is_some() }
     if at == n.end || !std.text.is_ascii_alpha(c) { return false }
     let end = at + 1
     while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) {
-        if end - at > 12 { return false }
+        if end - at >= 16 { return false }
         end += 1
     }
     let raw: view str = s[at..end]
     let word = std.text.ascii_lower_str(raw.to_owned())
+    if word == "in" && s.matches_at(end, ".") { return false }
     match word {
         "and" | "or" | "through" | "to" | "inclusive" | "wherein" | "where" | "in" |
         "of" | "with" | "for" | "as" | "which" | "that" | "further" | "having" |
-        "comprising" | "including" | "configured" | "using" | "made" | "respectively" => true,
+        "comprising" | "including" | "configured" | "using" | "made" | "respectively" |
+        "whereby" | "when" | "being" | "characterized" | "characterised" => true,
+        // An explicit range can lead directly into a qualifying clause.
+        // A bare comma before a number offers much weaker evidence.
+        "additionally" | "each" | "provided" | "arranged" | "adapted" | "formed" |
+        "composed" | "consisting" | "incorporating" | "according" | "such" => part == .Endpoint,
         _ => false,
     }
 }
 
-priv fn next_digits(style: Style, s: str, after: u64) -> Option<u64> {
+priv fn next_digits(style: Style, s: str, after: u64, part: Part) -> Option<u64> {
     let start = spaces(s, after)
     if intro_at(style, s, start) is .Some(intro) { return .Some(intro.digits) }
-    if number(s, start) is .Some(n) && !bare_continuation(style, s, n) { return .None }
+    if number(s, start) is .Some(n) && !bare_continuation(style, s, n, part) { return .None }
     .Some(start)
 }
 
 priv fn after_word(s: str, at: u64, word: str) -> Option<u64> {
     let end = at + word.len()
     if !folded_at(s, at, word) || (end < s.len() && spaces(s, end) == end) { return .None }
-    next_digits(.Us, s, end)
+    .Some(end)
 }
 
-priv fn after_range(style: Style, s: str, end: u64) -> Option<u64> {
+priv fn range_operator(style: Style, s: str, end: u64) -> Option<u64> {
     let at = spaces(s, end)
-    if symbolic_range(s, at) is .Some(next) { return next_digits(style, s, next) }
+    if symbolic_range(s, at) is .Some(next) { return .Some(next) }
     if style is .Jp {
-        if s.matches_at(at, "から") || s.matches_at(at, "乃至") { return next_digits(style, s, at + "から".len()) }
-        if s.matches_at(at, "ないし") { return next_digits(style, s, at + "ないし".len()) }
+        if s.matches_at(at, "から") || s.matches_at(at, "乃至") { return .Some(at + "から".len()) }
+        if s.matches_at(at, "ないし") { return .Some(at + "ないし".len()) }
     } else if at > end {
         if after_word(s, at, "through") is .Some(to) { return .Some(to) }
         return after_word(s, at, "to")
@@ -264,10 +303,30 @@ priv fn after_range(style: Style, s: str, end: u64) -> Option<u64> {
     .None
 }
 
+priv fn after_range(style: Style, s: str, end: u64) -> Option<u64> {
+    next_digits(style, s, range_operator(style, s, end)?, .Endpoint)
+}
+
+priv fn jp_or(s: str, at: u64) -> Option<u64> {
+    if s.matches_at(at, "又は") { return .Some(at + "又は".len()) }
+    if s.matches_at(at, "または") { return .Some(at + "または".len()) }
+    .None
+}
+
 priv fn jp_alternative(s: str, at: u64) -> Option<u64> {
-    if s.matches_at(at, "又は") || s.matches_at(at, "及び") { return .Some(at + "又は".len()) }
-    if s.matches_at(at, "または") || s.matches_at(at, "および") || s.matches_at(at, "或いは") ||
-        s.matches_at(at, "並びに") { return .Some(at + "または".len()) }
+    if s.matches_at(at, "・") { return .Some(at + "・".len()) }
+    if jp_or(s, at) is .Some(end) { return .Some(end) }
+    if s.matches_at(at, "及び") || s.matches_at(at, "および") {
+        let end = at + if s.matches_at(at, "及び") { "及び".len() } else { "および".len() }
+        // Prefer the entire conjunction over its shorter prefix.
+        let slash = spaces(s, end)
+        if s.matches_at(slash, "／") || s.matches_at(slash, "/") {
+            let next = spaces(s, slash + std.text.scalar_len(s.byte(slash)))
+            if jp_or(s, next) is .Some(after) { return .Some(after) }
+        }
+        return .Some(end)
+    }
+    if s.matches_at(at, "或いは") || s.matches_at(at, "並びに") { return .Some(at + "或いは".len()) }
     if s.matches_at(at, "若しくは") || s.matches_at(at, "もしくは") || s.matches_at(at, "あるいは") ||
         s.matches_at(at, "ならびに") { return .Some(at + "若しくは".len()) }
     .None
@@ -281,11 +340,11 @@ priv fn after_list(style: Style, s: str, end: u64, plural: bool) -> Option<u64> 
         at = spaces(s, at + "、".len())
     }
     if style is .Jp {
-        if jp_alternative(s, at) is .Some(next) { return next_digits(style, s, next) }
+        if jp_alternative(s, at) is .Some(next) { return next_digits(style, s, next, .Alternative) }
     } else if at > end && us_conjunction(s, at) is .Some(next) {
-        return next_digits(style, s, next)
+        return next_digits(style, s, next, .Alternative)
     }
     // A singular US phrase such as "claim 1, 25 mm ..." has no list here.
-    if plural && at > comma { return next_digits(style, s, at) }
+    if plural && at > comma { return next_digits(style, s, at, .Alternative) }
     .None
 }

@@ -37,6 +37,8 @@ async function exercise(sample, doc) {
   assert.equal(codeOf(warning), 'missing-claim')
   assert.equal(doc.getText(warning.range), sample.missing)
   assert.ok(doc.lineAt(warning.range.start.line).text.slice(0, warning.range.start.character).includes('💧'))
+  const missing = await run('Hover', uri, warning.range.start)
+  assert.equal(missing?.length ?? 0, 0, 'The missing link warning should appear just once')
 
   const outline = await run('DocumentSymbol', uri)
   assert.equal(outline.length, 5)
@@ -89,6 +91,7 @@ async function exercise(sample, doc) {
   await edit(outline[4].selectionRange, sample.last)
   await waitFor(() => diagnostics(doc).length === 0, 'Expected a repaired draft to be quiet')
   await exerciseWrappedLinks(doc, sample, edit)
+  await exerciseRangeRepair(doc, sample, edit)
   if (sample.ext === 'jppat') await exerciseDigitWidths(doc, edit)
   else await exerciseNumberedSteps(doc, edit)
   await vscode.commands.executeCommand('workbench.action.files.revert')
@@ -100,18 +103,78 @@ async function exerciseNumberedSteps(doc, edit) {
   const selection = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
   await edit(selection, [
     'What I claim is:',
-    '1. A method comprising:',
-    '    1. receiving a signal;',
+    '1. A method comprising the steps of',
+    '    1. receiving a signal',
+    'from an antenna;',
     '    2. filtering the signal.',
-    '2. The method of claim 1.',
-    'Claim 3'
+    '2. The method of claim 1 and 20–30 mm spacing. The device of claim',
+    'Claim 3.',
+    '   A base.',
+    '4. The assembly of claim 1, 2, or 3.',
+    'Claim 5 (canceled):',
+    'Claim 6'
   ].join('\n'))
   await waitFor(() => diagnostics(doc).length === 0, 'An incomplete heading and method steps should be quiet')
   const symbols = await run('DocumentSymbol', doc.uri)
-  assert.deepEqual(symbols.map(s => s.name), ['Claim 1', 'Claim 2'])
-  assert.equal(symbols[0].range.end.line, 3)
+  assert.deepEqual(symbols.map(s => s.name), ['Claim 1', 'Claim 2', 'Claim 3', 'Claim 4'])
+  assert.equal(symbols[0].range.end.line, 4)
+  assert.equal(symbols[2].detail, 'A base.')
   const targets = await run('Definition', doc.uri, new vscode.Position(2, 4))
   assert.equal(targets?.length ?? 0, 0)
+  const middle = new vscode.Position(8, doc.lineAt(8).text.indexOf('2,'))
+  const items = await run('CompletionItem', doc.uri, middle)
+  const item = items.items.find(i => i.label === 'Claim 2')
+  assert.ok(item)
+  assert.equal(doc.getText(item.range?.replacing ?? item.range), '2')
+  const defs = await run('Definition', doc.uri, middle)
+  assert.ok(defs[0].range.isEqual(symbols[1].selectionRange))
+}
+
+async function exerciseRangeRepair(doc, sample, edit) {
+  const us = sample.ext === 'uspat'
+  const source = us ? [
+    'Background', '1. An illustration of claim 88.', 'What is claimed:',
+    'Claim 1 (withdrawn – currently amended): A lamp.', '2. A mount.', '3. A lens.',
+    '5. - 6. (canceled)', '10. A lamp of claims 1 to 9 additionally comprising a lens.'
+  ] : [
+    '【整理番号】Z-15', '【書類名】特許請求の範囲【請求項１】灯。【請求項２】台。【請求項３】レンズ。',
+    '【請求項１０】請求項１乃至９何れか一項に記載の灯。', '【請求項１１】請求項１及び／又は２・３に記載の灯。',
+    '【請求項１２】「請求項１又は２」で規定される灯。', '【請求項１３】請求項１および１０から２０ｍｍの板。'
+  ]
+  await edit(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), source.join('\n'))
+  const prefix = us ? '1 to ' : '１乃至'
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === prefix + sample.missing,
+    'Expected the full interval for the first missing interior number')
+  const interval = diagnostics(doc)[0].range
+  const endpoint = interval.end.translate(0, -1)
+  const outline = await run('DocumentSymbol', doc.uri)
+  assert.equal(outline.length, us ? 4 : 7)
+  assert.equal(outline[0].name, sample.name)
+  assert.equal(outline[0].detail, us ? 'A lamp.' : '灯。')
+  const suggestions = await run('CompletionItem', doc.uri, endpoint)
+  const repair = us ? '3' : '３'
+  const item = suggestions.items.find(i => i.insertText === repair)
+  assert.ok(item)
+  const replace = item.range?.replacing ?? item.range
+  assert.equal(doc.getText(replace), sample.missing)
+  await edit(replace, item.insertText)
+  await waitFor(() => diagnostics(doc).length === 0, 'Expected the corrected interval to be quiet')
+  assert.equal(doc.getText(interval), prefix + repair)
+  const previews = await run('Hover', doc.uri, interval.end)
+  const lens = us ? 'A lens.' : 'レンズ。'
+  assert.ok(previews.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(lens))))
+  const defs = await run('Definition', doc.uri, interval.end)
+  assert.equal(defs.length, 1)
+  assert.ok(defs[0].range.isEqual(outline[2].selectionRange))
+  const middle = await run('Reference', doc.uri, outline[1].selectionRange.start)
+  assert.ok(middle.some(loc => loc.range.isEqual(interval)))
+  const last = await run('Reference', doc.uri, outline[2].selectionRange.start)
+  assert.ok(last.some(loc => loc.range.isEqual(replace)))
+  if (!us) {
+    assert.ok(middle.some(loc => loc.range.start.line === 3 && doc.getText(loc.range) === '２'))
+    assert.ok(middle.some(loc => loc.range.start.line === 4 && doc.getText(loc.range) === '２'))
+    assert.ok(last.some(loc => loc.range.start.line === 3 && doc.getText(loc.range) === '３'))
+  }
 }
 
 async function exerciseDigitWidths(doc, edit) {

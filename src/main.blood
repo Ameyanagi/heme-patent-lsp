@@ -12,7 +12,13 @@ priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client
         else if doc.language_id() == JP_LANGUAGE { .Jp }
         else { client.publish_diagnostics(doc, move []); return }
     let draft = parse(doc, style)
-    client.publish_diagnostics(doc, diagnostics_for(draft, doc.uri().to_owned()))
+    let findings = diagnostics_for(draft, doc.uri().to_owned())
+    for finding in findings {
+        if finding.code == .Some("missing-claim") {
+            draft.reported_missing.push(Notice { range: finding.range, text: finding.message.clone() })
+        }
+    }
+    client.publish_diagnostics(doc, move findings)
     session.drafts.insert(doc.uri().to_owned(), move draft)
 }
 
@@ -63,7 +69,15 @@ priv fn describe(draft: Draft, id: u64) -> str {
 priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(heme.Hover { text: describe(draft, mark.id), range: .Some(mark.range) })
+    let text = describe(draft, mark.id)
+    // VS Code also shows diagnostics at this position. A range may warn
+    // about a different number, so compare both location and message.
+    if !draft.first_claim.contains(mark.id) {
+        for notice in draft.reported_missing {
+            if notice.range.contains_range(mark.range) && notice.text == text { return .Empty }
+        }
+    }
+    .Value(heme.Hover { text, range: .Some(mark.range) })
 }
 
 priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {

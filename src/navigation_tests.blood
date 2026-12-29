@@ -115,3 +115,55 @@ test "completion keeps every typed digit and replaces its exact encoded span" (s
     assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == expected &&
         edit.range.start.character == encoding.units(lead) && edit.range.end == pos
 }
+
+test "completion, hit testing and references agree on range boundaries before prose" {
+    for japanese in [true, false] {
+        let style: Style = if japanese { .Jp } else { .Us }
+        let first = if japanese { "【書類名】特許請求の範囲【請求項１】灯。【請求項２】軸。【請求項３】蓋。" }
+            else { "1. A lamp.\n2. A pin.\nClaim 3 (withdrawn – currently amended): A lid." }
+        let prefix = if japanese { "【請求項４】請求項１乃至" } else { "4. The lamp of claims 1 to " }
+        let endpoint = if japanese { "３" } else { "3" }
+        let suffix = if japanese { "何れか一項に記載。" } else { " additionally comprising a lid." }
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let doc = heme.Document.new("untitled:range", "test", 1, "$first\n$prefix$endpoint$suffix", encoding)
+            let draft = parse(doc, style)
+            assert draft.claims.len() == 4 && draft.links.len() == 1
+            let hit = draft.links[0].last
+            let start = heme.Position { line: doc.line_count() - 1, character: encoding.units(prefix) }
+            assert hit.range.start == start && hit.id == 3
+            assert target(draft, hit.range.end) == .Some(hit)
+            assert describe(draft, hit.id).contains(draft.claims[2].preview)
+            let choices = suggestions(doc, draft, start)
+            assert choices is .Some(list) && list.items.len() == 3 &&
+                list.items[2].text_edit is .Some(edit) && edit.new_text == endpoint && edit.range == hit.range
+            let typed = suggestions(doc, draft, hit.range.end)
+            assert typed is .Some(list) && list.items.len() == 1 && list.items[0].filter_text == .Some(endpoint.clone())
+            let middle = locations(draft, doc, 2, false, true)
+            let last = locations(draft, doc, 3, false, true)
+            assert middle.len() == 1 && middle[0].range == span(draft.links[0])
+            assert last.len() == 1 && last[0].range == hit.range
+        }
+    }
+}
+
+test "completion avoids adjacent quantities while retaining the last real endpoint" {
+    let doc = heme.Document.new("untitled:qty", "test", 1, "1. A cap.\n2. A cap of claim 1 to 10 mm.\n3. A cap of claims 1-2, 99 screws.", .Utf16)
+    let draft = parse(doc, .Us)
+    assert suggestions(doc, draft, heme.Position { line: 1, character: heme.utf16_len("2. A cap of claim 1 to ") }).is_none()
+    assert suggestions(doc, draft, heme.Position { line: 2, character: heme.utf16_len("3. A cap of claims 1-2, ") }).is_none()
+    let jdoc = heme.Document.new("untitled:qty", "test", 1, "【請求項１】灯。\n【請求項２】請求項１・２本のレール。", .Utf16)
+    assert suggestions(jdoc, parse(jdoc, .Jp), heme.Position { line: 1, character: 11 }).is_none()
+}
+
+test "an indexed middle item retains its completion when a later conjunction confirms the list" {
+    let source = "1. A pin.\n2. A box.\n3. A lid.\n4. A case of claim 1, 2, or 3."
+    let doc = heme.Document.new("untitled:middle", US_LANGUAGE.clone(), 1, move source, .Utf16)
+    let draft = parse(doc, .Us)
+    assert draft.links.len() == 3
+    let middle = draft.links[1].first.range
+    let before = suggestions(doc, draft, middle.start)
+    let after = suggestions(doc, draft, middle.end)
+    assert before is .Some(list) && list.items.len() == 3 && list.items[1].text_edit is .Some(edit) &&
+        edit.range == middle && edit.new_text == "2"
+    assert after is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 2"
+}

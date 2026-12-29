@@ -115,6 +115,8 @@ test "arbitrary partial tokens keep all indexed marks on their source digits" (s
     let parts = ["claim ", "claims ", "X", "##", "//", "  ", "💡", "claim", "through ", "-", " through ",
         "1", "42", "0", "999999999", "４", "２", "【請求項", "】", "【書類名】", "請求項",
         "【請求項２】", "１～３", "から", "又は", "、", "　", "〜", "乃至", "又", "４Ａ",
+        "・", "及び／又は", "いずれか", "【特許請求の範囲】", "℃", "「", "」", "“", "”",
+        " (withdrawn – currently amended):", " (canceled):", " 20-30 mm", " steps of", " to ", "'",
         "\n", "\r", "\r\n", "1. ", " 7. ", " and ", " or ", " , ", "K", "🖇️", "Ａ", "ā", "🚲"]
     let style: Style = if t.pick(2) == 0 { .Us } else { .Jp }
     let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
@@ -240,4 +242,65 @@ test "oversized heading and citation counts leave no partial target index" {
     assert links.limited && links.claims.is_empty() && links.links.is_empty()
     let warning = diagnostics(links)
     assert warning.len() == 1 && warning[0].severity == .Information
+}
+
+test "US listing lead-ins reopen claims after background text" {
+    for marker in ["What is claimed:", "IN THE CLAIMS:", "It is claimed:", "Claim Listing",
+        "What is claimed as new is:", "Having described the invention, what is claimed is:"] {
+        let draft = us("1. Introductory material of claim 8.\nBackground\nText.\n$marker\n1. A lamp.\n2. A lamp of claim 9.")
+        assert draft.claims.len() == 2
+        assert draft.claims[0].heading.range.start.line == 4
+        assert draft.links.len() == 1 && draft.links[0].first.id == 9
+        let warnings = diagnostics(draft)
+        assert warnings.len() == 1 && warnings[0].range == draft.links[0].first.range
+    }
+    let prose = us("Background\nText.\nWhat is claimed as new is: an example.\n1. Compare claim 9.")
+    assert prose.claims.is_empty() && prose.links.is_empty()
+}
+
+test "joined Japanese section markers preserve the first heading and source coordinates" {
+    for marker in ["【特許請求の範囲】", "【書類名】特許請求の範囲", "【書類名】　特許請求の範囲　", "特許請求の範囲"] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let source = "【請求項７】本文外。\n　${marker}【請求項１】灯。【請求項２】請求項１に記載の灯。"
+            let draft = draft_of(.Jp, source, encoding)
+            assert draft.claims.len() == 2 && draft.links.len() == 1
+            assert draft.claims[0].heading.id == 1 && draft.claims[0].preview == "灯。"
+            assert draft.claims[0].block.start.character == encoding.units("　$marker")
+            assert draft.claims[0].heading.range.start.character == encoding.units("　${marker}【請求項")
+            assert draft.claims[0].block.end == draft.claims[1].block.start
+            assert draft.links[0].owner == 2 && diagnostics(draft).is_empty()
+        }
+    }
+    let outside = jp("【書類名】特許請求の範囲外【請求項１】灯。\n【請求項２】請求項９。")
+    assert outside.claims.is_empty() && outside.links.is_empty()
+}
+
+test "indented method steps after steps of remain part of the current claim" {
+    for lead in ["A method comprising the steps of", "A method including these STEPS  OF", "A method\n  with the steps of"] {
+        let draft = us("1. $lead\n   1. heating;\n   2. cooling.\n2. The method of claim 1.")
+        assert draft.claims.len() == 2 && draft.claims[1].heading.id == 2
+        assert draft.claims[0].block.end.line + 1 == draft.claims[1].block.start.line
+        assert draft.links.len() == 1 && draft.links[0].owner == 2
+        assert diagnostics(draft).is_empty()
+    }
+    let aligned = us("1. A method comprising the steps of\n2. A controller of claim 1.")
+    let named = us("1. A method comprising the steps of\n   Claim 2. A controller of claim 1.")
+    let other = us("1. A lamp.\n   2. A controller of claim 1.")
+    assert aligned.claims.len() == 2 && named.claims.len() == 2 && other.claims.len() == 2
+}
+
+test "a named heading with an empty first line ends an unfinished citation" {
+    let draft = us("1. A lamp.\n2. The lamp of claim\nClaim 3.\n   A base.")
+    assert draft.claims.len() == 3 && draft.links.is_empty()
+    assert draft.claims[1].block.end.line == 1
+    assert draft.claims[2].preview == "A base."
+    let numeric = us("1. A lamp.\n2. The lamp of claim\n   1.")
+    assert numeric.claims.len() == 2 && numeric.links.len() == 1
+}
+
+test "continuation prose at the left margin does not terminate numbered steps" {
+    let draft = us("1. A method comprising:\n    1. receiving a signal\nfrom an antenna;\n    2. filtering the signal.\n2. The method of claim 1.")
+    assert draft.claims.len() == 2 && draft.links.len() == 1
+    assert draft.claims[0].block.end.line == 3 && draft.claims[1].heading.range.start.line == 4
+    assert diagnostics(draft).is_empty()
 }

@@ -149,3 +149,71 @@ test "duplicate claim warnings point to the earlier heading when supported" {
     assert first.uri == "file:///lamp.uspat" && first.range.start.line == 0 && first.range.end.character == 1
     assert findings[0].range.start.line == 1
 }
+
+test "editing only the words after a number updates endpoint navigation and clears a missing interior claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let request = OPEN.replace("2. 💡 of claim 9.", r#"3. A lens.\n4. A lamp of claims 1 to 3 mm."#)
+    let at_digit = HOVER.replace(r#""line":1,"character":15"#, r#""line":2,"character":25"#)
+    let from_heading = REFS.replace(r#""line":0"#, r#""line":1"#)
+    assert published(app.handle(request)?)?.is_empty()
+    let quantity = app.handle(at_digit)?
+    std.json.Cursor.new(quantity[0]).field("result")?.as_null()?
+    let prior = app.handle(from_heading)?
+    assert std.json.Cursor.new(prior[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
+    let clause = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":27},"end":{"line":2,"character":29}},"text":"whereby it opens"}]}}"#
+    let warnings = published(app.handle(clause)?)?
+    assert warnings.len() == 1 && warnings[0].message.contains("Claim 2 ")
+    assert warnings[0].range.start.character == 20 && warnings[0].range.end.character == 26
+    let hovering = app.handle(at_digit)?
+    let info = std.json.Cursor.new(hovering[0]).field("result")?
+    assert info.field("contents")?.field("value")?.as_str()?.contains("A lens.")
+    let positions = app.handle(from_heading)?
+    let refs = std.json.Cursor.new(positions[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1 && refs[0].range == info.field("range")?.decode<heme.Range>()?
+    assert refs[0].range.start == heme.Position { line: 2, character: 25 }
+    let revert = clause.replace(r#""version":2"#, r#""version":3"#).replace("29", "43").replace("whereby it opens", "mm")
+    assert published(app.handle(revert)?)?.is_empty()
+    let reverted = app.handle(at_digit)?
+    std.json.Cursor.new(reverted[0]).field("result")?.as_null()?
+}
+
+test "a hover omits only the missing message that is already published at the caret" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let warnings = published(app.handle(OPEN)?)?
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    for caret in ["15", "16"] {
+        let reply = app.handle(HOVER.replace("15", caret))?
+        std.json.Cursor.new(reply[0]).field("result")?.as_null()?
+    }
+    let _ = app.handle(CLOSE)?
+    // The first absent number is 3. The endpoint 9 deserves its own hover.
+    let range = published(app.handle(OPEN.replace("claim 9.", "claim 1-9."))?)?
+    assert range.len() == 1 && range[0].message.contains("Claim 3 ")
+    let endpoint = app.handle(HOVER.replace("15", "17"))?
+    let description = std.json.Cursor.new(endpoint[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert description.contains("Claim 9 ")
+    let resolved = app.handle(HOVER)?
+    assert std.json.Cursor.new(resolved[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("A shade.")
+    let _ = app.handle(CLOSE)?
+    let same = published(app.handle(OPEN.replace("claim 9.", "claim 9-9."))?)?
+    assert same.len() == 1 && same[0].message.contains("Claim 9 ")
+    let hidden = app.handle(HOVER.replace("15", "17"))?
+    std.json.Cursor.new(hidden[0]).field("result")?.as_null()?
+}
+
+test "a missing hover remains available beyond the diagnostic limit" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let more = r#"\n   claim 9."#.repeat(100)
+    let warnings = published(app.handle(OPEN.replace("claim 9.", "claim 9.$more"))?)?
+    assert warnings.len() == 101 && warnings[100].code == .Some("warning-limit")
+    let last = HOVER.replace(r#""line":1,"character":15"#, r#""line":101,"character":9"#)
+    let reply = app.handle(last)?
+    let message = std.json.Cursor.new(reply[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert message == "Claim 9 has no heading in this draft."
+}

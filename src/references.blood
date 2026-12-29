@@ -29,14 +29,16 @@ priv fn following_slot(style: Style, s: str, slot: Slot, end: u64) -> Option<Slo
 }
 
 // Carry a citation across a physical line ending only when its introducer
-// or operator was left waiting for a number. A real heading with a body wins.
+// or operator was left waiting for a number. Named headings and numbered
+// headings with a body win even after an unfinished reference.
 priv fn wrapped_slot(style: Style, s: str, start: u64, pending: Option<Slot>) -> Option<Slot> {
     let slot = pending?
-    if heading(style, s, start) is .Some(h) && spaces(s, h.body) < s.len() { return .None }
+    if heading(style, s, start) is .Some(h) &&
+        (digit(s, start).is_none() || spaces(s, h.body) < s.len()) { return .None }
     let named = intro_at(style, s, start)
     let at = if named is .Some(intro) { intro.digits } else { start }
     let n = number(s, at)?
-    if slot.part != .First && named.is_none() && !bare_continuation(style, s, n) { return .None }
+    if slot.part != .First && named.is_none() && !bare_continuation(style, s, n, slot.part) { return .None }
     .Some(Slot { at, part: slot.part, plural: slot.plural })
 }
 

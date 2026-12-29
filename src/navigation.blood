@@ -50,6 +50,15 @@ priv fn wrapped_insertion(doc: heme.Document, style: Style, claim: Claim, line: 
     trailing_slot(style, prefix, wrapped_slot(style, prefix, start, pending))
 }
 
+// The existing index has context on both sides of the caret. In particular
+// a later "or" can establish that the preceding comma starts a real list.
+priv fn indexed_number(draft: Draft, range: heme.Range) -> bool {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(range.start) })
+    if after == 0 { return false }
+    let link = draft.links[after - 1]
+    link.first.range == range || link.last.range == range
+}
+
 priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> Option<heme.CompletionList> {
     let line = doc.line(point.line)?
     let start_line = doc.line_start(point.line)?
@@ -72,20 +81,19 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         if digit(line, previous).is_none() { break }
         start = previous
     }
-    let lead: view str = line[..start]
-    let slot = if point.at_or_before(active.block.end) && insertion_slot(draft.style, lead, body) is .Some(local) {
-        local
-    } else { wrapped_insertion(doc, draft.style, active, point.line, lead)? }
     let end = cursor
     while digit(line, end).is_some() { end += std.text.scalar_len(line.byte(end)) }
+    let range = doc.line_range(point.line, start, end)?
     if start < end {
-        let n = number(line, start)?
-        if slot.part != .First && !bare_continuation(draft.style, line, n) { return .None }
+        if !indexed_number(draft, range) { return .None }
+    } else {
+        let lead: view str = line[..start]
+        let local = point.at_or_before(active.block.end) && insertion_slot(draft.style, lead, body).is_some()
+        if !local && wrapped_insertion(doc, draft.style, active, point.line, lead).is_none() { return .None }
     }
     let wide = if cursor > start { line.byte(cursor - 1) >= 128 }
         else if start < end { line.byte(start) >= 128 }
         else { draft.style is .Jp }
-    let range = doc.line_range(point.line, start, end)?
     let prefix: view str = line[start..cursor]
     let narrow = ""
     for c in prefix.chars() { narrow.push_scalar(if c >= 0xff10 { c - 0xfee0 } else { c }) }

@@ -21,12 +21,16 @@ priv struct Claim {
     preview: str = ""
 }
 
+// Keep only missing messages actually sent, after the diagnostic limit.
+priv struct Notice { range: heme.Range, text: str }
+
 priv struct Draft {
     style: Style
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
     ambiguous: Set<u64> = Set.new<u64>()
     links: Vec<Link> = []
+    reported_missing: Vec<Notice> = []
     limited: bool = false
 }
 
@@ -51,16 +55,25 @@ priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
     Mark { id: n.id, range: heme.Range { start, end } }
 }
 
+// A claims marker may share a physical line with the first Japanese claim.
+// Carry the byte offset past the marker so all marks stay in source units.
 @derive(Copy)
-priv enum Section { Claims, Other, Boundary, Body }
+priv enum Section { Claims(u64), Other, Boundary, Body }
+
+priv fn jp_section_body(s: str) -> Option<u64> {
+    let lead = if s.starts_with("【書類名】") { spaces(s, "【書類名】".len()) } else { 0 }
+    let after = if s.matches_at(lead, "特許請求の範囲") { lead + "特許請求の範囲".len() }
+        else if s.starts_with("【特許請求の範囲】") { "【特許請求の範囲】".len() }
+        else { return .None }
+    let body = spaces(s, after)
+    if body == s.len() || s.matches_at(body, "【請求項") { return .Some(body) }
+    .None
+}
 
 priv fn section(style: Style, s: str) -> Section {
     if style is .Jp {
-        if s == "【特許請求の範囲】" || s == "特許請求の範囲" { return .Claims }
-        if s.starts_with("【書類名】") {
-            if s[spaces(s, "【書類名】".len())..] == "特許請求の範囲" { return .Claims }
-            return .Other
-        }
+        if jp_section_body(s) is .Some(body) { return .Claims(body) }
+        if s.starts_with("【書類名】") { return .Other }
         if s.starts_with("【") && !s.starts_with("【請求項") && !s.starts_with("【化") &&
             !s.starts_with("【数") && !s.starts_with("【表") && !s.starts_with("【ステップ") { return .Boundary }
         return .Body
@@ -73,7 +86,9 @@ priv fn section(style: Style, s: str) -> Section {
     match label {
         "claims" | "what is claimed is" | "we claim" | "i claim" | "i/we claim" |
         "the invention claimed is" | "what i claim is" | "what we claim is" |
-        "listing of claims" | "amendments to the claims" => .Claims,
+        "listing of claims" | "amendments to the claims" | "in the claims" | "claim listing" |
+        "what is claimed" | "it is claimed" | "what is claimed as new is" |
+        "having described the invention, what is claimed is" => .Claims(s.len()),
         "abstract" | "summary" | "background" | "description" | "specification" |
         "drawings" | "brief description of the drawings" | "detailed description" |
         "abstract of the disclosure" | "abstract of the invention" |
@@ -90,7 +105,7 @@ priv fn has_claims_section(doc: heme.Document, style: Style) -> bool {
         let .Some(line) = doc.line(i) else { continue }
         let s: view str = line[..comment_start(line)]
         let start = spaces(s, 0)
-        if start < s.len() && section(style, s[start..trimmed_end(s)]) is .Claims { return true }
+        if start < s.len() && section(style, s[start..trimmed_end(s)]) is .Claims(_) { return true }
     }
     false
 }
@@ -113,7 +128,7 @@ priv struct Reader {
     seen: Set<u64> = Set.new<u64>()
     heading_indent: u64 = 0
     step_indent: Option<u64> = .None
-    after_colon: bool = false
+    introduces_steps: bool = false
 }
 
 priv fn indent(line: str, start: u64) -> u64 {
@@ -124,14 +139,22 @@ priv fn indent(line: str, start: u64) -> u64 {
     width
 }
 
-// After a colon, a deeper numbered list belongs to the current method
-// until it dedents. A named heading can always start a new claim.
+priv fn introduces_steps(s: str) -> bool {
+    let end = trimmed_end(s)
+    if s[..end].ends_with(":") { return true }
+    if end < 8 || !s.is_char_boundary(end - 2) || !folded_at(s, end - 2, "of") { return false }
+    word_before(s, end - 2, "steps").is_some()
+}
+
+// A deeper numbered list after a colon or "steps of" belongs to the
+// current method until it dedents. A named heading always starts a claim.
 priv fn method_step(mut reader: Reader, s: str, start: u64) -> bool {
-    if !reader.active { return false }
+    // Only a numbered line can dedent the list. Physical wrapping may put
+    // the intervening prose back at the left margin.
+    if !reader.active || digit(s, start).is_none() || heading(.Us, s, start).is_none() { return false }
     let width = indent(s, start)
     if reader.step_indent is .Some(level) && width < level { reader.step_indent = .None }
-    if digit(s, start).is_none() || heading(.Us, s, start).is_none() { return false }
-    if reader.after_colon && width > reader.heading_indent && reader.step_indent.is_none() {
+    if reader.introduces_steps && width > reader.heading_indent && reader.step_indent.is_none() {
         reader.step_indent = .Some(width)
     }
     reader.step_indent.is_some()
@@ -200,7 +223,7 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
     let owner = draft.claims[index].heading.id
     let initial = if wrapped.is_some() { wrapped } else { first_slot(draft.style, s, body) }
     scan_links(mut draft, mut col, s, initial, owner, mut reader)
-    if draft.style is .Us { reader.after_colon = s[..trimmed_end(s)].ends_with(":") }
+    if draft.style is .Us { reader.introduces_steps = introduces_steps(s) }
     draft.claims[index].block.end = col.advance(s, s.len())
 }
 
@@ -214,7 +237,12 @@ priv fn parse(doc: heme.Document, style: Style) -> Draft {
         let start = spaces(s, 0)
         if start == s.len() { reader.pending = .None; continue }
         match section(style, s[start..trimmed_end(s)]) {
-            .Claims => { enabled = true; reader.active = false; continue },
+            .Claims(body) => {
+                enabled = true
+                reader.active = false
+                start = spaces(s, start + body)
+                if start == s.len() { continue }
+            },
             .Other => { enabled = false; reader.active = false; continue },
             .Boundary => { reader.active = false; continue },
             .Body => (),
