@@ -1,0 +1,189 @@
+namespace patentls
+
+@derive(Copy, Eq)
+priv enum Style { Us, Jp }
+
+// All offsets in the scanner are byte boundaries within a single line. Keep
+// the original spelling, including width, separate from the numeric identity.
+@derive(Copy, Eq, Show)
+priv struct Number {
+    id: u64
+    start: u64
+    end: u64
+}
+
+@derive(Copy)
+priv struct Heading {
+    number: Number
+    body: u64
+}
+
+@derive(Copy)
+priv struct Intro {
+    digits: u64
+    plural: bool
+}
+
+priv fn is_space(s: str, at: u64) -> bool {
+    let c = std.text.decode_char(s, at).c
+    c == 0x20 || c == 9 || c == 0x3000 || c == 0xa0
+}
+
+priv fn spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && is_space(s, at) { at += std.text.scalar_len(s.byte(at)) }
+    at
+}
+
+priv fn trimmed_end(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 {
+        let prev = s.floor_char_boundary(end - 1)
+        if !is_space(s, prev) { break }
+        end = prev
+    }
+    end
+}
+
+priv fn comment_start(line: str) -> u64 {
+    let from: u64 = 0
+    while from < line.len() {
+        let at = std.bytes.find_byte2(line, from, line.len(), '#', '/')
+        if at == line.len() { break }
+        if at == 0 || is_space(line, line.floor_char_boundary(at - 1)) {
+            if line.byte(at) == '#' || line.matches_at(at, "//") { return at }
+        }
+        from = at + 1
+    }
+    line.len()
+}
+
+priv fn digit(s: str, at: u64) -> Option<u64> {
+    if at >= s.len() { return .None }
+    let c = std.text.decode_char(s, at).c
+    if c >= 48 && c <= 57 { return .Some(c.to_u64() - 48) }
+    if c >= 0xff10 && c <= 0xff19 { return .Some(c.to_u64() - 0xff10) }
+    .None
+}
+
+priv fn number(s: str, at: u64) -> Option<Number> {
+    let end = at
+    let id: u64 = 0
+    let count: u64 = 0
+    while digit(s, end) is .Some(n) {
+        if count == 6 { return .None }
+        id = id * 10 + n
+        end += std.text.scalar_len(s.byte(end))
+        count += 1
+    }
+    if id == 0 { return .None }
+    if end < s.len() {
+        let next = s.byte(end)
+        if std.text.is_ascii_alpha(next) || next == '_' { return .None }
+        let c = std.text.decode_char(s, end).c
+        if (c >= 0xff21 && c <= 0xff3a) || (c >= 0xff41 && c <= 0xff5a) { return .None }
+        if next == '.' && digit(s, end + 1).is_some() { return .None }
+        if s.matches_at(end, "．") && digit(s, end + "．".len()).is_some() { return .None }
+    }
+    .Some(Number { id, start: at, end })
+}
+
+priv fn heading(style: Style, s: str, start: u64) -> Option<Heading> {
+    if style is .Jp {
+        if !s.matches_at(start, "【請求項") { return .None }
+        let n = number(s, spaces(s, start + "【請求項".len()))?
+        let close = spaces(s, n.end)
+        if !s.matches_at(close, "】") { return .None }
+        return .Some(Heading { number: n, body: close + "】".len() })
+    }
+    let named = s.matches_at(start, "Claim") || s.matches_at(start, "CLAIM")
+    let at = if named { spaces(s, start + 5) } else { start }
+    if named && at == start + 5 { return .None }
+    let n = number(s, at)?
+    if !s.matches_at(n.end, ".") && !(named && s.matches_at(n.end, ":")) { return .None }
+    let body = n.end + 1
+    if body < s.len() && spaces(s, body) == body { return .None }
+    .Some(Heading { number: n, body })
+}
+
+priv fn folded_at(s: str, at: u64, word: str) -> bool {
+    let end = at + word.len()
+    end <= s.len() && s.is_char_boundary(end) && std.text.eq_ignore_ascii_case(s[at..end], word)
+}
+
+priv fn intro_at(style: Style, s: str, at: u64) -> Option<Intro> {
+    if style is .Jp {
+        if !s.matches_at(at, "請求項") { return .None }
+        return .Some(Intro { digits: spaces(s, at + "請求項".len()), plural: true })
+    }
+    if at > 0 {
+        let prev = s.byte(at - 1)
+        if std.text.is_ascii_alnum(prev) || prev == '_' || prev == '-' { return .None }
+    }
+    if !folded_at(s, at, "claim") { return .None }
+    let plural = folded_at(s, at + 5, "s")
+    let end = at + if plural { 6 } else { 5 }
+    let digits = spaces(s, end)
+    if digits == end { return .None }
+    .Some(Intro { digits, plural })
+}
+
+priv fn next_intro(style: Style, s: str, from: u64) -> Option<Intro> {
+    let at = from
+    while at < s.len() {
+        let found = if style is .Jp { try s.find_from("請求項", at) } else { try s.find_fold_from("claim", at) }
+        let .Ok(start) = found else { return .None }
+        if intro_at(style, s, start) is .Some(intro) { return .Some(intro) }
+        at = start + std.text.scalar_len(s.byte(start))
+    }
+    .None
+}
+
+priv fn next_digits(style: Style, s: str, after: u64) -> u64 {
+    let start = spaces(s, after)
+    if intro_at(style, s, start) is .Some(intro) { return intro.digits }
+    start
+}
+
+priv fn after_word(s: str, at: u64, word: str) -> Option<u64> {
+    let end = at + word.len()
+    if !folded_at(s, at, word) || spaces(s, end) == end { return .None }
+    .Some(next_digits(.Us, s, end))
+}
+
+priv fn after_range(style: Style, s: str, end: u64) -> Option<u64> {
+    let at = spaces(s, end)
+    if s.matches_at(at, "-") { return .Some(next_digits(style, s, at + 1)) }
+    if s.matches_at(at, "–") || s.matches_at(at, "—") || s.matches_at(at, "－") {
+        return .Some(next_digits(style, s, at + "–".len()))
+    }
+    if style is .Jp {
+        if s.matches_at(at, "～") || s.matches_at(at, "〜") { return .Some(next_digits(style, s, at + "～".len())) }
+        if s.matches_at(at, "から") || s.matches_at(at, "乃至") { return .Some(next_digits(style, s, at + "から".len())) }
+        if s.matches_at(at, "ないし") { return .Some(next_digits(style, s, at + "ないし".len())) }
+    } else if at > end {
+        if after_word(s, at, "through") is .Some(to) { return .Some(to) }
+        return after_word(s, at, "to")
+    }
+    .None
+}
+
+priv fn after_list(style: Style, s: str, end: u64, plural: bool) -> Option<u64> {
+    let at = spaces(s, end)
+    let comma = at
+    if s.matches_at(at, ",") { at = spaces(s, at + 1) }
+    else if style is .Jp && (s.matches_at(at, "、") || s.matches_at(at, "，")) { at = spaces(s, at + "、".len()) }
+    if style is .Jp {
+        if s.matches_at(at, "又は") || s.matches_at(at, "及び") { return .Some(next_digits(style, s, at + "又は".len())) }
+        if s.matches_at(at, "または") { return .Some(next_digits(style, s, at + "または".len())) }
+        if s.matches_at(at, "若しくは") || s.matches_at(at, "もしくは") {
+            return .Some(next_digits(style, s, at + "若しくは".len()))
+        }
+    } else if at > end {
+        if after_word(s, at, "or") is .Some(next) { return .Some(next) }
+        if after_word(s, at, "and") is .Some(next) { return .Some(next) }
+    }
+    // A singular US phrase such as "claim 1, 25 mm ..." has no list here.
+    if plural && at > comma { return .Some(next_digits(style, s, at)) }
+    .None
+}

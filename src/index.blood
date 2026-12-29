@@ -1,0 +1,187 @@
+namespace patentls
+
+priv const US_LANGUAGE: str = "heme-patent-us"
+priv const JP_LANGUAGE: str = "heme-patent-jp"
+
+// A link stores its two printed endpoints. Never allocate one entry per
+// number in a range such as 1–999999.
+@derive(Copy, Eq, Show)
+priv struct Mark { id: u64, range: heme.Range }
+
+priv struct Link {
+    owner: u64
+    first: Mark
+    last: Mark
+    repeated: Option<Mark>
+}
+
+priv struct Claim {
+    heading: Mark
+    block: heme.Range
+    preview: str = ""
+}
+
+priv struct Draft {
+    style: Style
+    claims: Vec<Claim> = []
+    first_claim: Map<u64, u64> = Map.new<u64, u64>()
+    ambiguous: Set<u64> = Set.new<u64>()
+    links: Vec<Link> = []
+    limited: bool = false
+}
+
+// Avoid repeatedly converting the same Unicode prefix of a long line.
+@derive(Copy)
+priv struct Columns {
+    line: u64
+    encoding: heme.Encoding
+    byte: u64 = 0
+    units: u64 = 0
+}
+
+priv fn Columns.advance(mut col: Columns, line: str, to: u64) -> heme.Position {
+    col.units += col.encoding.units(line[col.byte..to])
+    col.byte = to
+    heme.Position { line: col.line, character: col.units }
+}
+
+priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
+    let start = col.advance(line, n.start)
+    let end = col.advance(line, n.end)
+    Mark { id: n.id, range: heme.Range { start, end } }
+}
+
+@derive(Copy)
+priv enum Section { Claims, Other, Body }
+
+priv fn section(style: Style, s: str) -> Section {
+    if style is .Jp {
+        if s == "【特許請求の範囲】" || s == "特許請求の範囲" { return .Claims }
+        if s.starts_with("【書類名】") {
+            if s[spaces(s, "【書類名】".len())..] == "特許請求の範囲" { return .Claims }
+            return .Other
+        }
+        if s.starts_with("【") && !s.starts_with("【請求項") && !s.starts_with("【化") &&
+            !s.starts_with("【数") && !s.starts_with("【表") { return .Other }
+        return .Body
+    }
+    if s.len() > 40 { return .Body }
+    let end = if s.ends_with(":") { s.len() - 1 } else { s.len() }
+    let raw: view str = s[..end].trim_end_view()
+    let label = std.text.ascii_lower_str(raw.to_owned())
+    match label {
+        "claims" | "what is claimed is" | "we claim" | "i claim" => .Claims,
+        "abstract" | "summary" | "background" | "description" | "specification" |
+        "drawings" | "brief description of the drawings" | "detailed description" |
+        "remarks" | "notes" | "references" | "examples" => .Other,
+        _ => .Body,
+    }
+}
+
+priv fn has_claims_section(doc: heme.Document, style: Style) -> bool {
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start < s.len() && section(style, s[start..trimmed_end(s)]) is .Claims { return true }
+    }
+    false
+}
+
+priv fn excerpt(body: str) -> str {
+    let start = spaces(body, 0)
+    let s: view str = body[start..].trim_end_view()
+    let end: u64 = 0
+    for _ in 0..140 {
+        if end == s.len() { break }
+        end += std.text.scalar_len(s.byte(end))
+    }
+    if end == s.len() { return s.to_owned() }
+    "${s[..end]}…"
+}
+
+priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, body: u64, owner: u64) {
+    let at = body
+    while next_intro(draft.style, s, at) is .Some(intro) {
+        at = intro.digits
+        let seen = Set.new<u64>()
+        while number(s, at) is .Some(n) {
+            if draft.links.len() >= 16384 {
+                draft.limited = true
+                return
+            }
+            let first = col.mark(s, n)
+            let last = first
+            let repeated: Option<Mark> = .None
+            if !seen.insert(n.id) { repeated = .Some(first) }
+            at = n.end
+            if after_range(draft.style, s, at) is .Some(to) && number(s, to) is .Some(high) {
+                last = col.mark(s, high)
+                if high.id != n.id && !seen.insert(high.id) { repeated = .Some(last) }
+                at = high.end
+            }
+            draft.links.push(Link { owner, first, last, repeated })
+            let .Some(next) = after_list(draft.style, s, at, intro.plural) else { break }
+            at = next
+        }
+    }
+}
+
+priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut active: bool) {
+    let body = start
+    if heading(draft.style, s, start) is .Some(h) {
+        if draft.claims.len() >= 4096 {
+            draft.limited = true
+            return
+        }
+        let begin = col.advance(s, start)
+        let mark = col.mark(s, h.number)
+        let block = heme.Range { start: begin, end: mark.range.end }
+        if draft.first_claim.contains(mark.id) { let _ = draft.ambiguous.insert(mark.id) }
+        else { draft.first_claim.insert(mark.id, draft.claims.len()) }
+        draft.claims.push(Claim { heading: mark, block })
+        active = true
+        body = h.body
+    } else if draft.style is .Jp && s.matches_at(start, "【請求項") {
+        // An unfinished heading must not become a link in the previous claim.
+        active = false
+    }
+    if !active { return }
+    let index = draft.claims.len() - 1
+    if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
+    let owner = draft.claims[index].heading.id
+    scan_links(mut draft, mut col, s, body, owner)
+    draft.claims[index].block.end = col.advance(s, s.len())
+}
+
+priv fn parse(doc: heme.Document, style: Style) -> Draft {
+    let draft = Draft { style }
+    let enabled = !has_claims_section(doc, style)
+    let active = false
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start == s.len() { continue }
+        match section(style, s[start..trimmed_end(s)]) {
+            .Claims => { enabled = true; active = false; continue },
+            .Other => { enabled = false; active = false; continue },
+            .Body => (),
+        }
+        if !enabled { continue }
+        let col = Columns { line: i, encoding: doc.encoding() }
+        // Japanese headings can start on the same line as the previous body.
+        if style is .Jp {
+            while start < s.len() {
+                let from = start + std.text.scalar_len(s.byte(start))
+                let .Ok(next) = try s.find_from("【請求項", from) else { break }
+                segment(mut draft, mut col, s[..next], start, mut active)
+                if draft.limited { break }
+                start = next
+            }
+        }
+        if !draft.limited { segment(mut draft, mut col, s, start, mut active) }
+        if draft.limited { return Draft { style, limited: true } }
+    }
+    draft
+}

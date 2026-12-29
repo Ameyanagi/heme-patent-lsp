@@ -1,0 +1,87 @@
+namespace patentls
+
+test "later headings resolve earlier explicit links, numbering gaps alone are quiet" {
+    let draft = us("1. A hinge according to claim 14.\n14. A lock.")
+    assert diagnostics(draft).is_empty()
+    assert diagnostics(jp("【請求項２】蓋。【請求項９】請求項２に係る容器。")).is_empty()
+}
+
+test "one warning per broken range identifies the first absent ID without expanding it" {
+    let draft = us("2. A leaf.\n1. A housing.\n6. The housing of claims 1–6 or 2-999999.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    for warning in warnings {
+        assert warning.severity == 2
+        assert warning.source == .Some("heme-patent")
+        assert warning.code == .Some("missing-claim")
+        assert warning.message == "Claim 3 has no heading in this draft."
+        assert warning.range.start.line == 2
+    }
+    assert warnings[0].range == span(draft.links[0])
+    assert mention(draft.links[0], 4) == .Some(warnings[0].range)
+    assert mention(draft.links[0], 6) == .Some(draft.links[0].last.range)
+    assert mention(draft.links[0], 7).is_none()
+}
+
+test "repeated numbers in a list are distinct from separate references" {
+    let draft = us("1. A coupler.\n2. A cover.\n3. A body of claims 1, 2, or 1 with the coupler of claim 1.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 1
+    assert warnings[0].code == .Some("repeated-reference")
+    assert warnings[0].range == draft.links[2].first.range
+    assert draft.links[3].repeated.is_none()
+}
+
+test "duplicate headings and references use the same normalized identity" {
+    let draft = jp("【請求項１２】蓋。\n【請求項12】箱。\n【請求項13】請求項１２又は１９に記載の箱。")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("duplicate-claim")
+    assert warnings[0].message == "請求項１２の見出しは1行目にもあります。"
+    assert warnings[0].range.start.line == 1
+    assert warnings[1].code == .Some("missing-claim")
+    assert warnings[1].message == "請求項１９の見出しがこの草稿に見つかりません。"
+    assert warnings[1].range == draft.links[1].first.range
+    assert draft.ambiguous.contains(12)
+}
+
+test "self reference and backwards range are independent structural warnings" {
+    let draft = jp("【請求項１】蓋。【請求項２】請求項１～２の蓋、請求項２～１の箱。")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("self-reference")
+    assert warnings[0].range == draft.links[0].last.range
+    assert warnings[1].code == .Some("reversed-range")
+    assert warnings[1].range == span(draft.links[1])
+}
+
+test "very noisy drafts report an explicit limit" {
+    let warnings = diagnostics(us("1. A case.\n${" of claim 2".repeat(128)}"))
+    assert warnings.len() == 101
+    assert warnings[100].code == .Some("warning-limit") && warnings[100].severity == 3
+    let limited = diagnostics(Draft { style: .Jp, limited: true })
+    assert limited.len() == 1 && limited[0].code == .Some("draft-limit")
+}
+
+test "a one-number interval is one citation even when both endpoints are printed" {
+    let draft = us("1. A tray.\n2. A body of claims 1-1.")
+    assert diagnostics(draft).is_empty()
+    assert draft.links.len() == 1
+    assert mention(draft.links[0], 1) == .Some(span(draft.links[0]))
+}
+
+test "first missing number agrees with an independent small exhaustive walk" (seed: u64, mut t: std.Tape) {
+    let high = 1 + t.pick(40)
+    let text = "100. A draft of claims 1-$high. # $seed\n"
+    let absent: u64 = 0
+    for id in 1..(high + 1) {
+        if t.pick(5) != 0 { text.push("$id. Item.\n") }
+        else if absent == 0 { absent = id }
+    }
+    let warnings = diagnostics(us(text))
+    if absent == 0 { assert warnings.is_empty() }
+    else {
+        assert warnings.len() == 1
+        assert warnings[0].message == "Claim $absent has no heading in this draft."
+    }
+}

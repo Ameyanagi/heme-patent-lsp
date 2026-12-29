@@ -1,0 +1,119 @@
+namespace patentls
+
+// One independent index per open URI. Never resolve a number against another
+// draft, even when an editor holds both translations in the same connection.
+priv struct Session {
+    drafts: Map<str, Draft> = Map.new<str, Draft>()
+}
+
+priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    let style: Style = if doc.language_id() == US_LANGUAGE { .Us }
+        else if doc.language_id() == JP_LANGUAGE { .Jp }
+        else { client.publish_diagnostics(doc, move []); return }
+    let draft = parse(doc, style)
+    client.publish_diagnostics(doc, diagnostics(draft))
+    session.drafts.insert(doc.uri().to_owned(), move draft)
+}
+
+priv fn forget(mut session: Session, uri: str) { let _ = session.drafts.remove(uri) }
+
+priv fn close(mut session: Session, uri: str, mut _client: heme.Client) { forget(mut session, uri) }
+
+priv fn target(draft: Draft, pos: heme.Position) -> Option<Mark> {
+    for claim in draft.claims {
+        if claim.heading.range.contains(pos) { return .Some(claim.heading) }
+    }
+    for link in draft.links {
+        if link.first.range.contains(pos) { return .Some(link.first) }
+        if link.last.range.contains(pos) { return .Some(link.last) }
+    }
+    .None
+}
+
+priv fn describe(draft: Draft, id: u64) -> str {
+    let name = label(draft.style, id)
+    let jp = draft.style is .Jp
+    let .Some(i) = draft.first_claim.lookup(id) else {
+        return if jp { "$nameの見出しがこの草稿に見つかりません。" } else { "$name has no heading in this draft." }
+    }
+    if draft.ambiguous.contains(id) {
+        return if jp { "$nameの見出しが複数あります。定義に移動して確認できます。" }
+            else { "$name has multiple headings. Go to Definition lists them all." }
+    }
+    let claim = draft.claims[i]
+    let line = claim.heading.range.start.line + 1
+    let count: u64 = 0
+    for link in draft.links {
+        if mention(link, id).is_some() { count += 1 }
+    }
+    let text = if jp { "$name　${line}行目　引用${count}件" }
+        else if count == 1 { "$name · line $line · 1 reference" }
+        else { "$name · line $line · $count references" }
+    if !claim.preview.is_empty() { text.push("\n${claim.preview}") }
+    text
+}
+
+priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(heme.Hover { text: describe(draft, mark.id), range: .Some(mark.range) })
+}
+
+priv fn locations(draft: Draft, uri: str, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {
+    let result: Vec<heme.Location> = []
+    if headings {
+        for claim in draft.claims {
+            if claim.heading.id == id {
+                result.push(heme.Location { uri: uri.clone(), range: claim.heading.range })
+            }
+        }
+    }
+    if links {
+        for link in draft.links {
+            if mention(link, id) is .Some(range) {
+                result.push(heme.Location { uri: uri.clone(), range })
+            }
+        }
+    }
+    result
+}
+
+priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+    let uri = ctx.document.uri().to_owned()
+    let .Some(draft) = session.drafts.get_view(uri) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(locations(draft, uri, mark.id, true, false))
+}
+
+priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+    let uri = ctx.document.uri().to_owned()
+    let .Some(draft) = session.drafts.get_view(uri) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(locations(draft, uri, mark.id, include, true))
+}
+
+priv fn server() -> heme.Server<Session> {
+    let handlers = heme.Handlers<Session> {
+        analyze: .Some(analyze)
+        invalidated: .Some(forget)
+        close: .Some(close)
+        hover: .Some(hover)
+        definition: .Some(definition)
+        references: .Some(references)
+        document_symbols: .Some(outline)
+        completion: .Some(complete)
+        completion_triggers: ["項"]
+    }
+    heme.Server.with_handlers(move Session {}, move handlers)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let app = server()
+    try { app.serve_stdio()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not read or write an LSP message.")
+            1
+        },
+    }
+}

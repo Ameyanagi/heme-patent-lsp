@@ -1,0 +1,88 @@
+namespace patentls
+
+priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let symbols: Vec<heme.DocumentSymbol> = []
+    for claim in draft.claims {
+        symbols.push(heme.DocumentSymbol {
+            name: label(draft.style, claim.heading.id)
+            kind: .Module
+            range: claim.block
+            selection_range: claim.heading.range
+            detail: if claim.preview.is_empty() { .None } else { .Some(claim.preview.clone()) }
+        })
+    }
+    .Value(symbols)
+}
+
+// A candidate can follow a keyword, list separator or range operator. Walk
+// the same grammar as scan_links, stopping just before the number being edited.
+priv fn expects_number(style: Style, prefix: str, body: u64) -> bool {
+    let at = body
+    while next_intro(style, prefix, at) is .Some(intro) {
+        at = intro.digits
+        if at == prefix.len() { return true }
+        while number(prefix, at) is .Some(first) {
+            at = first.end
+            if after_range(style, prefix, at) is .Some(to) {
+                if to == prefix.len() { return true }
+                if number(prefix, to) is .Some(last) { at = last.end }
+            }
+            let .Some(next) = after_list(style, prefix, at, intro.plural) else { break }
+            at = next
+            if at == prefix.len() { return true }
+        }
+    }
+    false
+}
+
+priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> Option<heme.CompletionList> {
+    let line = doc.line(point.line)?
+    let start_line = doc.offset_at(heme.Position { line: point.line, character: 0 })?
+    let cursor = doc.offset_at(point)? - start_line
+    if cursor > comment_start(line) { return .None }
+    let current = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
+    if current == 0 { return .None }
+    let active = draft.claims[current - 1]
+    if !point.at_or_before(active.block.end) { return .None }
+    let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line } else { 0 }
+    if cursor < body { return .None }
+
+    let start = cursor
+    while start > body {
+        let previous = line.floor_char_boundary(start - 1)
+        if digit(line, previous).is_none() { break }
+        start = previous
+    }
+    if !expects_number(draft.style, line[..start], body) { return .None }
+    let end = cursor
+    while digit(line, end).is_some() { end += std.text.scalar_len(line.byte(end)) }
+    if start < end && number(line, start).is_none() { return .None }
+    let wide = if start < end { line.byte(start) >= 128 } else { draft.style is .Jp }
+    let range = doc.range(start_line + start, start_line + end)?
+    let prefix: view str = line[start..cursor]
+    let items: Vec<heme.CompletionItem> = []
+    for i in 0..(current - 1) {
+        let claim = draft.claims[i]
+        let id = claim.heading.id
+        if draft.ambiguous.contains(id) || id == active.heading.id { continue }
+        let replacement = digits(id, wide)
+        if !replacement.starts_with(prefix) { continue }
+        items.push(heme.CompletionItem {
+            label: label(draft.style, id)
+            kind: .Reference
+            detail: .Some(claim.preview.clone())
+            sort_text: .Some("${1000000 + id}")
+            filter_text: .Some(replacement.clone())
+            text_edit: .Some(heme.TextEdit { range, new_text: replacement })
+        })
+    }
+    .Some(heme.CompletionList { items })
+}
+
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)
+    -> heme.Answer<heme.CompletionList> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(list) = suggestions(ctx.document, draft, point) else { return .Empty }
+    .Value(list)
+}

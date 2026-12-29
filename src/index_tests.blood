@@ -1,0 +1,137 @@
+namespace patentls
+
+priv fn draft_of(style: Style, text: str, encoding: heme.Encoding) -> Draft {
+    let id = if style is .Us { US_LANGUAGE } else { JP_LANGUAGE }
+    let doc = heme.Document.new("file:///draft", move id, 1, text.clone(), encoding)
+    parse(doc, style)
+}
+
+priv fn us(text: str) -> Draft { draft_of(.Us, text, .Utf16) }
+priv fn jp(text: str) -> Draft { draft_of(.Jp, text, .Utf16) }
+
+test "numbered US preamble, figure callouts, measurements, comments and remarks are quiet" {
+    let draft = us("1. Agenda for claim 99\nClaims:\n1. A lamp (15), as in FIG. 6,\r\n   spaced 1.5 mm from port 7. // claim 55\r\n# 2. of claim 44\r2. A shade of CLAIM 1, 25 mm wide.\nRemarks\n1. Compare claim 4")
+    assert draft.claims.len() == 2
+    assert draft.links.len() == 1
+    assert draft.claims[0].block.start.line == 2
+    assert draft.claims[0].block.end.line == 3
+    assert draft.claims[0].preview == "A lamp (15), as in FIG. 6,"
+    assert draft.links[0].first.id == 1
+    assert draft.links[0].first.range.start.line == 5
+    assert draft.links[0].first.range.start.character == 20
+    assert draft.links[0].owner == 2
+}
+
+test "US lists with repeated keywords and ranges retain every printed endpoint" {
+    let draft = us("Claim 8. A bracket as in any of claims 1, 2, or 4-6 inclusive,\n  with the lens of claim 2 or claim 3 and a ring of claims 1 through 4.")
+    assert draft.claims.len() == 1
+    assert draft.links.len() == 6
+    assert draft.links[0].first.id == 1
+    assert draft.links[1].first.id == 2
+    assert draft.links[2].first.id == 4 && draft.links[2].last.id == 6
+    assert draft.links[3].first.id == 2 && draft.links[4].first.id == 3
+    assert draft.links[5].first.id == 1 && draft.links[5].last.id == 4
+    assert draft.links[3].repeated.is_none()
+}
+
+test "JP section, continuation, alternatives, range and separate document boundary" {
+    let draft = jp("【書類名】　特許請求の範囲\n【請求項１】\n　窓（２）を備える筐体。#4\n【請求項２】図３に示す請求項１に記載の筐体。\n【請求項３】請求項１又は２に記載の筐体。\n【請求項４】請求項1から請求項３までのいずれか１項に記載の筐体。\n【書類名】図面\n【図１】 請求項8\n【請求項９】請求項７")
+    assert draft.claims.len() == 4
+    assert draft.first_claim.lookup(2) == .Some(1)
+    assert draft.claims[0].preview == "窓（２）を備える筐体。#4"
+    assert draft.links.len() == 4
+    assert draft.links[0].first.id == 1 && draft.links[0].owner == 2
+    assert draft.links[1].first.id == 1 && draft.links[2].first.id == 2
+    assert draft.links[3].first.id == 1 && draft.links[3].last.id == 3
+    assert draft.links[3].first.range.start.character == 9
+}
+
+test "adjacent Japanese headings do not become links to themselves" {
+    let draft = jp("【請求項２】蓋。【請求項１１】請求項２、３、又は７～９に記載の蓋。")
+    assert draft.claims.len() == 2
+    assert draft.claims[0].block.end == draft.claims[1].block.start
+    assert draft.claims[1].heading.id == 11
+    assert draft.links.len() == 3
+    assert draft.links[2].first.id == 7 && draft.links[2].last.id == 9
+}
+
+test "a half typed heading or number is not a link to a truncated ID" {
+    let draft = jp("【請求項２】蓋。\n【請求項１１\n請求項２")
+    assert draft.claims.len() == 1 && draft.links.is_empty()
+    let other = us("1. A rack of claim 23B, claim 1.2, or claim 99999999.")
+    assert other.links.is_empty()
+}
+
+test "astral characters before a reference use the negotiated coordinate units" {
+    let source = "【請求項２】💡請求項１２に記載"
+    let a = draft_of(.Jp, source, .Utf8)
+    let b = draft_of(.Jp, source, .Utf16)
+    let c = draft_of(.Jp, source, .Utf32)
+    assert a.links[0].first.range.start.character == 31 && a.links[0].first.range.end.character == 37
+    assert b.links[0].first.range.start.character == 11 && b.links[0].first.range.end.character == 13
+    assert c.links[0].first.range.start.character == 10 && c.links[0].first.range.end.character == 12
+}
+
+test "short previews preserve complete scalars" {
+    let preview = excerpt("　${"🧵".repeat(141)}")
+    assert preview.char_count() == 141 && preview.ends_with("🧵…")
+}
+
+test "each reference to a valid numeric token has exactly its original width" (seed: u64, mut t: std.Tape) {
+    let noise = ["🪟", "é", "お", "🌧️", "窗", " "]
+    let prefix = "2. "
+    for _ in 0..t.pick(20) { prefix.push(noise[t.pick(noise.len())]) }
+    prefix.push(" of claim ")
+    let first = if t.pick(2) == 0 { "２" } else { "2" }
+    let second = if t.pick(2) == 0 { "０" } else { "0" }
+    let encoded = "$first$second"
+    let draft = us("$prefix$encoded. // trial $seed")
+    assert draft.links.len() == 1
+    let hit = draft.links[0].first
+    assert hit.id == 20
+    assert hit.range.start.character == heme.utf16_len(prefix)
+    assert hit.range.end.character == hit.range.start.character + 2
+}
+
+test "pasted spacing, Japanese range words and full-width serial numbers" {
+    let space = std.text.from_scalar(0xa0)
+    let english = us("1. First.\n2. Second of claim${space}1.\n3. Example of claim ４Ａ.")
+    assert english.claims.len() == 3
+    assert english.links.len() == 1 && english.links[0].first.id == 1
+    let japanese = jp("【請求項９】旧欄。\n【書類名】　特許請求の範囲　\n【請求項４】請求項１乃至３。\n【請求項５】請求項１ないし２。")
+    assert japanese.claims.len() == 2 && japanese.links.len() == 2
+    assert japanese.links[0].last.id == 3 && japanese.links[1].last.id == 2
+}
+
+priv fn printed_number(doc: heme.Document, mark: Mark) -> bool {
+    let .Some(start) = doc.offset_at(mark.range.start) else { return false }
+    let .Some(end) = doc.offset_at(mark.range.end) else { return false }
+    if start >= end { return false }
+    let .Some(token) = number(doc.text()[start..end], 0) else { return false }
+    token.id == mark.id && token.end == end - start
+}
+
+test "arbitrary partial tokens keep all indexed marks on their source digits" (seed: u64, mut t: std.Tape) {
+    let parts = ["claim ", "claims ", "X", "##", "//", "  ", "💡", "claim", "through ", "-", " through ",
+        "1", "42", "0", "999999999", "４", "２", "【請求項", "】", "【書類名】", "請求項",
+        "【請求項２】", "１～３", "から", "又は", "、", "　", "〜", "乃至", "又", "４Ａ",
+        "\n", "\r", "\r\n", "1. ", " 7. ", " and ", " or ", " , ", "K", "🖇️", "Ａ", "ā", "🚲"]
+    let style: Style = if t.pick(2) == 0 { .Us } else { .Jp }
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let text = if style is .Us { "1. A.\n2. The case of claim 1 " } else { "【請求項２】請求項１の箱。" }
+    for _ in 0..t.pick(60) { text.push(parts[t.pick(parts.len())]) }
+    let doc = heme.Document.new("untitled:$seed", "test", 3, move text, encoding)
+    let draft = parse(doc, style)
+    for claim in draft.claims {
+        assert claim.block.contains_range(claim.heading.range)
+        assert printed_number(doc, claim.heading)
+    }
+    for link in draft.links {
+        assert printed_number(doc, link.first)
+        assert printed_number(doc, link.last)
+        assert span(link).valid()
+    }
+    for warning in diagnostics(draft) {
+        assert warning.range.valid() && doc.offset_at(warning.range.start).is_some() && doc.offset_at(warning.range.end).is_some()
+    }
+}

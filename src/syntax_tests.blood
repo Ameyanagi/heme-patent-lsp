@@ -1,0 +1,31 @@
+namespace patentls
+
+test "header numbers accept mixed width, ideographic space and punctuation" {
+    assert heading(.Us, "2. A lantern", 0) is .Some(h) && h.number.id == 2 && h.body == 2
+    assert heading(.Us, "Claim １２: An assembly", 0) is .Some(h) && h.number.id == 12 && h.body == 13
+    assert heading(.Jp, "　【請求項　２3】レンズ", 3) is .Some(h) && h.number.id == 23 && h.body == 25
+    assert heading(.Jp, "請求項１に記載", 0).is_none()
+    assert heading(.Us, "1.25 mm", 0).is_none()
+    assert heading(.Us, "1.part", 0).is_none()
+    assert heading(.Us, "Claim8. Foo", 0).is_none()
+    assert heading(.Us, "0. Unknown", 0).is_none()
+    assert heading(.Jp, "【請求項123456789123456789123456】", 0).is_none()
+}
+
+test "numbers in measurements and identifiers do not start a reference" {
+    assert next_intro(.Us, "reclaim 9 and counter-claim 2 then CLAIMED 3", 0).is_none()
+    assert next_intro(.Us, "claim8 or 9", 0).is_none()
+    assert number("９８.7 mm", 0).is_none()
+    assert number("42X", 0).is_none()
+    assert number("４２．５", 0).is_none()
+    assert after_list(.Us, "1, 25 mm", 1, false).is_none()
+    assert after_list(.Us, "1, 25", 1, true) == .Some(3)
+}
+
+test "draft comment markers require a boundary and leave URLs intact" {
+    assert comment_start("https://example.org/#3") == 22
+    assert comment_start("lamp // claim 8") == 5
+    assert comment_start("図１　# 請求項２") == 9
+    assert comment_start("// 1. Ignore this") == 0
+    assert comment_start("lamp / rear") == 11
+}

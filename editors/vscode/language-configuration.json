@@ -1,0 +1,4 @@
+{
+  "comments": { "lineComment": "//" },
+  "wordPattern": "[0-9０-９]+|[A-Za-z]+|[ぁ-ゖァ-ヺー一-鿿々〆]+"
+}

@@ -1,0 +1,116 @@
+namespace patentls
+
+priv fn digits(id: u64, wide: bool) -> str {
+    if !wide { return "$id" }
+    let out = ""
+    for c in "$id".chars() { out.push_scalar(c + 0xfee0) }
+    out
+}
+
+priv fn label(style: Style, id: u64) -> str {
+    if style is .Jp { return "請求項${digits(id, true)}" }
+    "Claim $id"
+}
+
+priv fn span(link: Link) -> heme.Range {
+    heme.Range { start: link.first.range.start, end: link.last.range.end }
+}
+
+// For a number written explicitly, select only its digits. For an implied
+// number, show the whole citation range that contains it.
+priv fn mention(link: Link, id: u64) -> Option<heme.Range> {
+    if link.first.id == id && link.last.id == id { return .Some(span(link)) }
+    if link.first.id == id { return .Some(link.first.range) }
+    if link.last.id == id { return .Some(link.last.range) }
+    if link.first.id < id && id < link.last.id { return .Some(span(link)) }
+    .None
+}
+
+priv fn issue(range: heme.Range, code: str, move message: str, severity: u64) -> heme.Diagnostic {
+    heme.Diagnostic {
+        range, severity, message
+        source: .Some("heme-patent")
+        code: .Some(code.clone())
+    }
+}
+
+// Work depends on the number of headings, even when a range covers a
+// million numbers. Its first gap follows the contiguous run at its start.
+priv fn run_ends(draft: Draft) -> Map<u64, u64> {
+    let ids = draft.first_claim.keys()
+    ids.sort()
+    let result = Map.new<u64, u64>()
+    let through: u64 = 0
+    let i = ids.len()
+    while i > 0 {
+        i -= 1
+        let id = ids[i]
+        if i + 1 == ids.len() || ids[i + 1] != id + 1 { through = id }
+        result.insert(id, through)
+    }
+    result
+}
+
+priv fn check_link(style: Style, ends: Map<u64, u64>, link: Link) -> Option<heme.Diagnostic> {
+    let jp = style is .Jp
+    if link.first.id > link.last.id {
+        let message = if jp { "引用範囲の開始番号が終了番号より大きくなっています。" }
+            else { "The first claim number in this range exceeds the last." }
+        return .Some(issue(span(link), "reversed-range", move message, 2))
+    }
+    let through = ends.lookup(link.first.id) ?? (link.first.id - 1)
+    if through < link.last.id {
+        let missing = through + 1
+        let name = label(style, missing)
+        let message = if jp { "$nameの見出しがこの草稿に見つかりません。" }
+            else { "$name has no heading in this draft." }
+        return .Some(issue(mention(link, missing) ?? span(link), "missing-claim", move message, 2))
+    }
+    if mention(link, link.owner) is .Some(range) {
+        let name = label(style, link.owner)
+        let message = if jp { "$nameが自身を引用しています。" } else { "$name refers to itself." }
+        return .Some(issue(range, "self-reference", move message, 2))
+    }
+    if link.repeated is .Some(mark) {
+        let name = label(style, mark.id)
+        let message = if jp { "この列挙で$nameが重複しています。" } else { "$name appears twice in this list." }
+        return .Some(issue(mark.range, "repeated-reference", move message, 2))
+    }
+    .None
+}
+
+priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
+    let jp = draft.style is .Jp
+    let out: Vec<heme.Diagnostic> = []
+    if draft.limited {
+        let origin = heme.Position { line: 0, character: 0 }
+        let message = if jp { "見出しが4096件または引用が16384件を超えたため、解析を中断しました。" }
+            else { "Analysis paused above 4096 headings or 16384 references." }
+        return [issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, 3)]
+    }
+    for claim in draft.claims {
+        let mark = claim.heading
+        let .Some(i) = draft.first_claim.lookup(mark.id) else { continue }
+        let first = draft.claims[i].heading
+        if first == mark { continue }
+        let name = label(draft.style, mark.id)
+        let line = first.range.start.line + 1
+        let message = if jp { "$nameの見出しは${line}行目にもあります。" }
+            else { "$name already has a heading on line $line." }
+        out.push(issue(mark.range, "duplicate-claim", move message, 2))
+        if out.len() > 100 { break }
+    }
+    let ends = run_ends(draft)
+    for link in draft.links {
+        if out.len() > 100 { break }
+        if check_link(draft.style, ends, link) is .Some(warning) { out.push(move warning) }
+    }
+    if out.len() > 100 {
+        let range = out[100].range
+        out.truncate(100)
+        let message = if jp { "警告は最初の100件のみ表示しています。" }
+            else { "Only the first 100 warnings are shown." }
+        out.push(issue(range, "warning-limit", move message, 3))
+    }
+    out
+}

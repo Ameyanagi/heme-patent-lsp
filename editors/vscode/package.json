@@ -1,0 +1,50 @@
+{
+  "name": "heme-patent",
+  "displayName": "Heme Patent Claims",
+  "description": "Navigate numbered claim references in local US and Japanese plain-text drafts.",
+  "version": "0.1.0",
+  "publisher": "heme-local",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/Ameyanagi/heme-patent-lsp.git" },
+  "files": ["extension.cjs", "language-configuration.json", "bin/heme-patent-lsp", "node_modules/**"],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./extension.cjs",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "heme-patent-us",
+        "aliases": [
+          "US Patent Claims"
+        ],
+        "extensions": [
+          ".uspat"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "heme-patent-jp",
+        "aliases": [
+          "Japanese Patent Claims",
+          "特許請求の範囲"
+        ],
+        "extensions": [
+          ".jppat"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}
