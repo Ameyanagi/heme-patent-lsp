@@ -45,16 +45,73 @@ test "Japanese completion preserves digit width after an astral scalar and exclu
 }
 
 test "offer numbers after keywords, range operators and list separators, never in a comment" {
-    assert expects_number(.Us, "claims 1, 2, or ", 0)
-    assert expects_number(.Us, "claim 1 through ", 0)
-    assert expects_number(.Jp, "請求項１又は", 0)
-    assert expects_number(.Jp, "請求項１～", 0)
-    assert !expects_number(.Us, "Claimant ", 0)
-    assert !expects_number(.Us, "claim 1, 25 mm ", 0)
-    assert !expects_number(.Jp, "図１及び", 0)
+    assert insertion_slot(.Us, "claims 1, 2, or ", 0).is_some()
+    assert insertion_slot(.Us, "claim 1 through ", 0).is_some()
+    assert insertion_slot(.Jp, "請求項１又は", 0).is_some()
+    assert insertion_slot(.Jp, "請求項１～", 0).is_some()
+    assert insertion_slot(.Us, "Claimant ", 0).is_none()
+    assert insertion_slot(.Us, "claim 1, 25 mm ", 0).is_none()
+    assert insertion_slot(.Jp, "図１及び", 0).is_none()
+    assert insertion_slot(.Us, "claim", 0).is_none()
+    assert insertion_slot(.Us, "claims 1 or", 0).is_none()
     let doc = heme.Document.new("untitled:doc", US_LANGUAGE.clone(), 2, "1. A case.\n2. FIG. 7 // claim ", .Utf16)
     let draft = parse(doc, .Us)
     assert suggestions(doc, draft, heme.Position { line: 1, character: 19 }).is_none()
     assert suggestions(doc, draft, heme.Position { line: 1, character: 9 }).is_none()
     assert suggestions(doc, draft, heme.Position { line: 1, character: 1 }).is_none()
+}
+
+test "completion after a line break replaces only the number, skipping quantities" {
+    let doc = heme.Document.new("untitled:3", US_LANGUAGE.clone(), 2,
+        "1. A bar.\n2. The bar of claim\n   1.\n3. A kit of claim 1 and 12 screws.", .Utf16)
+    let draft = parse(doc, .Us)
+    let wrapped = suggestions(doc, draft, heme.Position { line: 2, character: 4 })
+    assert wrapped is .Some(list) && list.items.len() == 1 && list.items[0].text_edit is .Some(edit) &&
+        edit.new_text == "1" && edit.range.start.character == 3 && edit.range.end.character == 4
+    assert suggestions(doc, draft, heme.Position { line: 3, character: 24 }).is_none()
+    let blank = heme.Document.new("untitled:4", US_LANGUAGE.clone(), 2, "1. A bar.\n2. The bar of claim\n  ", .Utf16)
+    assert suggestions(blank, parse(blank, .Us), heme.Position { line: 2, character: 2 }) is .Some(list) &&
+        list.items.len() == 1 && list.items[0].text_edit is .Some(edit) && edit.range.start == edit.range.end
+}
+
+test "mixed width JP prefixes match numeric identity and retain typed digits" {
+    let doc = heme.Document.new("untitled:5", JP_LANGUAGE.clone(), 1,
+        "【請求項１２３】板。\n【請求項４】請求項1２に記載。", .Utf16)
+    let result = suggestions(doc, parse(doc, .Jp), heme.Position { line: 1, character: 11 })
+    assert result is .Some(list) && list.items.len() == 1 && list.items[0].label == "請求項１２３"
+    assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "1２３"
+}
+
+test "a same-line heading boundary and an ASCII digit after 項 both support completion" {
+    let doc = heme.Document.new("untitled:6", JP_LANGUAGE.clone(), 1,
+        "【請求項１２】板。\n【請求項２】請求項【請求項３】請求項1", .Utf16)
+    let draft = parse(doc, .Jp)
+    let boundary = suggestions(doc, draft, heme.Position { line: 1, character: 9 })
+    assert boundary is .Some(list) && list.is_incomplete && list.items.len() == 1
+    assert boundary is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "１２" &&
+        edit.range.start.character == 9 && edit.range.start == edit.range.end
+    let ascii = suggestions(doc, draft, heme.Position { line: 1, character: 19 })
+    assert ascii is .Some(list) && list.items.len() == 1 && list.items[0].filter_text == .Some("12")
+}
+
+test "completion keeps every typed digit and replaces its exact encoded span" (seed: u64, mut t: std.Tape) {
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let prefix = ""
+    let width = true
+    let count = t.pick(7)
+    for i in 0..count {
+        width = t.pick(2) == 0
+        prefix.push_scalar(1 + i.to_u32() + if width { 0xff10 } else { 48 })
+    }
+    let expected = prefix.clone()
+    for i in count..6 { expected.push_scalar(1 + i.to_u32() + if width { 0xff10 } else { 48 }) }
+    let lead = "【請求項２】🌧️請求項"
+    let content = "【請求項１２３４５６】板。\r\n$lead${prefix}に記載。"
+    let doc = heme.Document.new("untitled:$seed", JP_LANGUAGE.clone(), 3, move content, encoding)
+    let pos = heme.Position { line: 1, character: encoding.units(lead) + encoding.units(prefix) }
+    let result = suggestions(doc, parse(doc, .Jp), pos)
+    assert result is .Some(list) && list.items.len() == 1
+    assert result is .Some(list) && list.items[0].filter_text == .Some(expected.clone())
+    assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == expected &&
+        edit.range.start.character == encoding.units(lead) && edit.range.end == pos
 }

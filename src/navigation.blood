@@ -15,36 +15,54 @@ priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme
     .Value(symbols)
 }
 
-// A candidate can follow a keyword, list separator or range operator. Walk
-// the same grammar as scan_links, stopping just before the number being edited.
-priv fn expects_number(style: Style, prefix: str, body: u64) -> bool {
-    let at = body
-    while next_intro(style, prefix, at) is .Some(intro) {
-        at = intro.digits
-        if at == prefix.len() { return true }
-        while number(prefix, at) is .Some(first) {
-            at = first.end
-            if after_range(style, prefix, at) is .Some(to) {
-                if to == prefix.len() { return true }
-                if number(prefix, to) is .Some(last) { at = last.end }
-            }
-            let .Some(next) = after_list(style, prefix, at, intro.plural) else { break }
-            at = next
-            if at == prefix.len() { return true }
-        }
+priv fn insertion_slot(style: Style, prefix: str, body: u64) -> Option<Slot> {
+    // Inserting at "claim|" would concatenate the word and the number.
+    if style is .Us && !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) {
+        return .None
     }
-    false
+    trailing_slot(style, prefix, first_slot(style, prefix, body))
+}
+
+// A wrapped list may have an item on each line. Rewind only through
+// adjacent lines starting with digits, then replay from the introducer.
+priv fn wrapped_insertion(doc: heme.Document, style: Style, claim: Claim, line: u64, prefix: str) -> Option<Slot> {
+    let heading = claim.heading.range.end
+    if line <= heading.line || line > claim.block.end.line + 1 { return .None }
+    let start = spaces(prefix, 0)
+    if start < prefix.len() && digit(prefix, start).is_none() { return .None }
+    if style is .Us && !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) { return .None }
+    let from = line - 1
+    while from > heading.line {
+        let previous = doc.line(from)?
+        if digit(previous, spaces(previous, 0)).is_none() { break }
+        from -= 1
+    }
+    let pending: Option<Slot> = .None
+    for i in from..line {
+        let text = doc.line(i)?
+        if comment_start(text) != text.len() { pending = .None; continue }
+        let at = if i == heading.line { doc.offset_at(heading)? - doc.line_start(i)? } else { spaces(text, 0) }
+        let wrapped = wrapped_slot(style, text, at, pending)
+        let initial = if wrapped.is_some() { wrapped } else { first_slot(style, text, at) }
+        pending = trailing_slot(style, text, initial)
+    }
+    if start == prefix.len() { return pending }
+    trailing_slot(style, prefix, wrapped_slot(style, prefix, start, pending))
 }
 
 priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> Option<heme.CompletionList> {
     let line = doc.line(point.line)?
-    let start_line = doc.offset_at(heme.Position { line: point.line, character: 0 })?
+    let start_line = doc.line_start(point.line)?
     let cursor = doc.offset_at(point)? - start_line
     if cursor > comment_start(line) { return .None }
     let current = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
     if current == 0 { return .None }
+    // At 請求項|【請求項３】 the caret is both the previous body's end and
+    // the next heading's start. Only the preceding body can need a number.
+    if current > 1 && draft.claims[current - 1].block.start == point && draft.claims[current - 2].block.end == point {
+        current -= 1
+    }
     let active = draft.claims[current - 1]
-    if !point.at_or_before(active.block.end) { return .None }
     let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line } else { 0 }
     if cursor < body { return .None }
 
@@ -54,20 +72,34 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         if digit(line, previous).is_none() { break }
         start = previous
     }
-    if !expects_number(draft.style, line[..start], body) { return .None }
+    let lead: view str = line[..start]
+    let slot = if point.at_or_before(active.block.end) && insertion_slot(draft.style, lead, body) is .Some(local) {
+        local
+    } else { wrapped_insertion(doc, draft.style, active, point.line, lead)? }
     let end = cursor
     while digit(line, end).is_some() { end += std.text.scalar_len(line.byte(end)) }
-    if start < end && number(line, start).is_none() { return .None }
-    let wide = if start < end { line.byte(start) >= 128 } else { draft.style is .Jp }
-    let range = doc.range(start_line + start, start_line + end)?
+    if start < end {
+        let n = number(line, start)?
+        if slot.part != .First && !bare_continuation(draft.style, line, n) { return .None }
+    }
+    let wide = if cursor > start { line.byte(cursor - 1) >= 128 }
+        else if start < end { line.byte(start) >= 128 }
+        else { draft.style is .Jp }
+    let range = doc.line_range(point.line, start, end)?
     let prefix: view str = line[start..cursor]
+    let narrow = ""
+    for c in prefix.chars() { narrow.push_scalar(if c >= 0xff10 { c - 0xfee0 } else { c }) }
+    let cut = if wide { narrow.len() * 3 } else { narrow.len() }
     let items: Vec<heme.CompletionItem> = []
     for i in 0..(current - 1) {
         let claim = draft.claims[i]
         let id = claim.heading.id
         if draft.ambiguous.contains(id) || id == active.heading.id { continue }
-        let replacement = digits(id, wide)
-        if !replacement.starts_with(prefix) { continue }
+        if !"$id".starts_with(narrow) { continue }
+        // Leave the existing spelling untouched, even in a mixed-width
+        // prefix. Continue in the width of the most recently typed digit.
+        let numeral = digits(id, wide)
+        let replacement = "$prefix${numeral[cut..]}"
         items.push(heme.CompletionItem {
             label: label(draft.style, id)
             kind: .Reference
@@ -77,7 +109,10 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
             text_edit: .Some(heme.TextEdit { range, new_text: replacement })
         })
     }
-    .Some(heme.CompletionList { items })
+    // A list requested automatically after 項 may need ASCII filtering
+    // immediately afterwards. Ask the editor to refresh as digits arrive.
+    let is_incomplete = draft.style is .Jp && !items.is_empty()
+    .Some(heme.CompletionList { items, is_incomplete })
 }
 
 priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)

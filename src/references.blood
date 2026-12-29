@@ -1,0 +1,53 @@
+namespace patentls
+
+// The number after a keyword starts a new group. The next two kinds
+// continue that group, preserving duplicates and compact interval endpoints.
+@derive(Copy, Eq)
+priv enum Part { First, Alternative, Endpoint }
+
+@derive(Copy)
+priv struct Slot { at: u64, part: Part, plural: bool }
+
+priv fn first_slot(style: Style, s: str, at: u64) -> Option<Slot> {
+    let intro = next_intro(style, s, at)?
+    .Some(Slot { at: intro.digits, part: .First, plural: intro.plural })
+}
+
+priv fn following_slot(style: Style, s: str, slot: Slot, end: u64) -> Option<Slot> {
+    if slot.part != .Endpoint && after_range(style, s, end) is .Some(next) {
+        return .Some(Slot { at: next, part: .Endpoint, plural: slot.plural })
+    }
+    let tail = end
+    if style is .Jp && slot.part == .Endpoint {
+        let at = spaces(s, end)
+        if s.matches_at(at, "まで") { tail = at + "まで".len() }
+    }
+    if after_list(style, s, tail, slot.plural) is .Some(next) {
+        return .Some(Slot { at: next, part: .Alternative, plural: slot.plural })
+    }
+    first_slot(style, s, end)
+}
+
+// Carry a citation across a physical line ending only when its introducer
+// or operator was left waiting for a number. A real heading with a body wins.
+priv fn wrapped_slot(style: Style, s: str, start: u64, pending: Option<Slot>) -> Option<Slot> {
+    let slot = pending?
+    if heading(style, s, start) is .Some(h) && spaces(s, h.body) < s.len() { return .None }
+    let named = intro_at(style, s, start)
+    let at = if named is .Some(intro) { intro.digits } else { start }
+    let n = number(s, at)?
+    if slot.part != .First && named.is_none() && !bare_continuation(style, s, n) { return .None }
+    .Some(Slot { at, part: slot.part, plural: slot.plural })
+}
+
+// The exact same progression drives suggestions at an incomplete number.
+priv fn trailing_slot(style: Style, prefix: str, initial: Option<Slot>) -> Option<Slot> {
+    let step = initial
+    while step is .Some(slot) {
+        if slot.at == prefix.len() { return .Some(slot) }
+        step = if number(prefix, slot.at) is .Some(n) {
+            following_slot(style, prefix, slot, n.end)
+        } else { first_slot(style, prefix, slot.at) }
+    }
+    .None
+}

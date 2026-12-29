@@ -26,7 +26,7 @@ priv fn mention(link: Link, id: u64) -> Option<heme.Range> {
     .None
 }
 
-priv fn issue(range: heme.Range, code: str, move message: str, severity: u64) -> heme.Diagnostic {
+priv fn issue(range: heme.Range, code: str, move message: str, severity: heme.Severity) -> heme.Diagnostic {
     heme.Diagnostic {
         range, severity, message
         source: .Some("heme-patent")
@@ -56,7 +56,7 @@ priv fn check_link(style: Style, ends: Map<u64, u64>, link: Link) -> Option<heme
     if link.first.id > link.last.id {
         let message = if jp { "引用範囲の開始番号が終了番号より大きくなっています。" }
             else { "The first claim number in this range exceeds the last." }
-        return .Some(issue(span(link), "reversed-range", move message, 2))
+        return .Some(issue(span(link), "reversed-range", move message, .Warning))
     }
     let through = ends.lookup(link.first.id) ?? (link.first.id - 1)
     if through < link.last.id {
@@ -64,17 +64,17 @@ priv fn check_link(style: Style, ends: Map<u64, u64>, link: Link) -> Option<heme
         let name = label(style, missing)
         let message = if jp { "$nameの見出しがこの草稿に見つかりません。" }
             else { "$name has no heading in this draft." }
-        return .Some(issue(mention(link, missing) ?? span(link), "missing-claim", move message, 2))
+        return .Some(issue(mention(link, missing) ?? span(link), "missing-claim", move message, .Warning))
     }
     if mention(link, link.owner) is .Some(range) {
         let name = label(style, link.owner)
         let message = if jp { "$nameが自身を引用しています。" } else { "$name refers to itself." }
-        return .Some(issue(range, "self-reference", move message, 2))
+        return .Some(issue(range, "self-reference", move message, .Warning))
     }
     if link.repeated is .Some(mark) {
         let name = label(style, mark.id)
         let message = if jp { "この列挙で$nameが重複しています。" } else { "$name appears twice in this list." }
-        return .Some(issue(mark.range, "repeated-reference", move message, 2))
+        return .Some(issue(mark.range, "repeated-reference", move message, .Warning))
     }
     .None
 }
@@ -86,7 +86,7 @@ priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
         let origin = heme.Position { line: 0, character: 0 }
         let message = if jp { "見出しが4096件または引用が16384件を超えたため、解析を中断しました。" }
             else { "Analysis paused above 4096 headings or 16384 references." }
-        return [issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, 3)]
+        return [issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, .Information)]
     }
     for claim in draft.claims {
         let mark = claim.heading
@@ -97,7 +97,7 @@ priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
         let line = first.range.start.line + 1
         let message = if jp { "$nameの見出しは${line}行目にもあります。" }
             else { "$name already has a heading on line $line." }
-        out.push(issue(mark.range, "duplicate-claim", move message, 2))
+        out.push(issue(mark.range, "duplicate-claim", move message, .Warning))
         if out.len() > 100 { break }
     }
     let ends = run_ends(draft)
@@ -110,7 +110,7 @@ priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
         out.truncate(100)
         let message = if jp { "警告は最初の100件のみ表示しています。" }
             else { "Only the first 100 warnings are shown." }
-        out.push(issue(range, "warning-limit", move message, 3))
+        out.push(issue(range, "warning-limit", move message, .Information))
     }
     out
 }

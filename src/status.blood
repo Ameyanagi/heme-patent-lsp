@@ -1,0 +1,35 @@
+namespace patentls
+
+// Recognize a small subset of US listing syntax. No claim status is
+// retained or used to infer a legal relationship.
+@derive(Copy)
+priv struct Status { end: u64, empty: bool }
+
+priv fn status(s: str, at: u64) -> Option<Status> {
+    if !s.matches_at(at, "(") { return .None }
+    let limit = std.num.min(at + 41, s.len())
+    let end = std.text.find_byte_in(s, at + 1, limit, ')')
+    if end == limit { return .None }
+    let raw: view str = s[at + 1..end].trim_view()
+    let label = std.text.ascii_lower_str(raw.to_owned())
+    let empty = match label {
+        "canceled" | "cancelled" | "not entered" => true,
+        "original" | "currently amended" | "previously presented" | "withdrawn" | "new" => false,
+        _ => return .None,
+    }
+    .Some(Status { end: end + 1, empty })
+}
+
+// "Claims 4–6 (canceled)" belongs to neither the previous claim's text
+// nor the set of navigable headings. Accept optional periods and spacing.
+priv fn status_row(s: str) -> bool {
+    let at = if intro_at(.Us, s, 0) is .Some(intro) { intro.digits } else { 0 }
+    let .Some(first) = number(s, at) else { return false }
+    at = first.end
+    if after_range(.Us, s, at) is .Some(next) && number(s, next) is .Some(last) { at = last.end }
+    if s.matches_at(at, ".") { at += 1 }
+    let .Some(tag) = status(s, spaces(s, at)) else { return false }
+    if !tag.empty { return false }
+    let rest = spaces(s, tag.end)
+    rest == s.len() || (s.matches_at(rest, ".") && rest + 1 == s.len())
+}

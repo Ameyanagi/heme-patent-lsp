@@ -46,7 +46,9 @@ test "incremental repair updates diagnostics and every query, stale edits do not
     assert uses.len() == 1 && uses[0].range == warnings[0].range
     let all = app.handle(REFS.replace("false", "true"))?
     assert std.json.Cursor.new(all[0]).field("result")?.decode<Vec<heme.Location>>()?.len() == 2
-    let blank = app.handle(HOVER.replace("15", "16"))?
+    let tail = app.handle(HOVER.replace("15", "16"))?
+    assert std.json.Cursor.new(tail[0]).field("result")?.field("range")?.decode<heme.Range>()? == warnings[0].range
+    let blank = app.handle(HOVER.replace("15", "17"))?
     std.json.Cursor.new(blank[0]).field("result")?.as_null()?
 }
 
@@ -87,18 +89,49 @@ test "other drafts and unrelated language IDs cannot satisfy a missing link" {
 }
 
 test "ambiguous targets expose both definitions and avoid a misleading excerpt" {
-    let draft = us("1. Alpha.\n1. Beta.\n2. Frame of claim 1.")
+    let doc = heme.Document.new("untitled:1", US_LANGUAGE.clone(), 1, "1. Alpha.\n1. Beta.\n2. Frame of claim 1.", .Utf16)
+    let draft = parse(doc, .Us)
     assert describe(draft, 1).contains("multiple headings")
-    let found = locations(draft, "untitled:1", 1, true, false)
+    let found = locations(draft, doc, 1, true, false)
     assert found.len() == 2
     assert found[0].range.start.line == 0 && found[1].range.start.line == 1
 }
 
 test "find references includes interior numbers in both scripts" {
-    let draft = jp("【請求項１】甲。【請求項２】乙。【請求項３】丙。【請求項４】請求項１〜３に記載の部品。")
-    let refs = locations(draft, "untitled:2", 2, false, true)
+    let doc = heme.Document.new("untitled:2", JP_LANGUAGE.clone(), 1,
+        "【請求項１】甲。【請求項２】乙。【請求項３】丙。【請求項４】請求項１〜３に記載の部品。", .Utf16)
+    let draft = parse(doc, .Jp)
+    let refs = locations(draft, doc, 2, false, true)
     assert refs.len() == 1
     assert refs[0].range == span(draft.links[0])
     assert describe(draft, 2).contains("引用1件")
     assert describe(draft, 2).contains("乙。")
+}
+
+test "a containing token takes priority over the preceding end boundary" {
+    let draft = us("1. A bracket.\n2. A frame of claim 1.")
+    let edge = draft.claims[1].heading.range.end
+    assert target(draft, edge) == .Some(draft.claims[1].heading)
+    // Place the next printed token immediately at the same position.
+    draft.links[0].first.range.start = edge
+    assert target(draft, edge) == .Some(draft.links[0].first)
+}
+
+test "an incremental line break moves the diagnostic without creating another claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let wrap = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":15}},"text":"\r\n   "}]}}"#
+    let moved = published(app.handle(wrap)?)?
+    assert moved.len() == 1 && moved[0].code == .Some("missing-claim")
+    assert moved[0].range.start == heme.Position { line: 2, character: 3 }
+    let outline = app.handle(SYMBOLS)?
+    let symbols = std.json.Cursor.new(outline[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2 && symbols[1].range.end.line == 2
+    let fix = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":3},"contentChanges":[{"range":{"start":{"line":2,"character":3},"end":{"line":2,"character":4}},"text":"１"}]}}"#
+    assert published(app.handle(fix)?)?.is_empty()
+    let result = app.handle(REFS)?
+    let uses = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert uses.len() == 1 && uses[0].range == moved[0].range
 }

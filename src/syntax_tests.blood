@@ -25,7 +25,8 @@ test "numbers in measurements and identifiers do not start a reference" {
 test "draft comment markers require a boundary and leave URLs intact" {
     assert comment_start("https://example.org/#3") == 22
     assert comment_start("lamp // claim 8") == 5
-    assert comment_start("図１　# 請求項２") == 9
+    assert comment_start("図１　# 請求項２") == "図１　# 請求項２".len()
+    assert comment_start("　# 貼り付け") == 3
     assert comment_start("// 1. Ignore this") == 0
     assert comment_start("lamp / rear") == 11
 }

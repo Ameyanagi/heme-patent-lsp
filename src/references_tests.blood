@@ -1,0 +1,56 @@
+namespace patentls
+
+test "wrapped lists preserve duplicate detection and span a missing interior number" {
+    let draft = us("1. A bracket.\n3. A panel.\n4. The case of claims 1 through\n   3 or\n   1.")
+    let warnings = diagnostics(draft)
+    assert draft.claims.len() == 3 && draft.links.len() == 2
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("missing-claim") && warnings[0].message.contains("Claim 2")
+    assert warnings[0].range == span(draft.links[0])
+    assert warnings[0].range.start.line == 2 && warnings[0].range.end.line == 3
+    assert warnings[1].code == .Some("repeated-reference")
+    assert warnings[1].range.start.line == 4
+}
+
+test "wrapped completion follows several consecutive lines" {
+    let doc = heme.Document.new("untitled:7", US_LANGUAGE.clone(), 1,
+        "1. A clip.\n2. A strap.\n3. A lock.\n4. The case of claims\n  1 or\n  2 or \n  3.", .Utf16)
+    let draft = parse(doc, .Us)
+    assert draft.claims.len() == 4 && draft.links.len() == 3
+    assert diagnostics(draft).is_empty()
+    for line in 4..7 {
+        let choices = suggestions(doc, draft, heme.Position { line, character: 2 })
+        assert choices is .Some(list) && list.items.len() == 3
+    }
+    let mid = suggestions(doc, draft, heme.Position { line: 5, character: 7 })
+    assert mid is .Some(list) && list.items.len() == 3
+}
+
+test "a comment ends a pending citation even if the next line looks like its number" {
+    let draft = us("1. A broken phrase of claim // note\n   2.\n   A plate.\n3. A kit of claim\n# No continuation\n 4.\n A clip.")
+    assert draft.claims.len() == 4 && draft.links.is_empty()
+}
+
+test "wrap points do not change citation IDs, owners or first missing target" (seed: u64, mut t: std.Tape) {
+    let jp = t.pick(2) == 0
+    let intro = if jp { "【請求項１】甲。\n【請求項２】乙。\n【請求項４】丁。\n【請求項６】己。\n【請求項７】請求項" }
+        else { "1. A lamp.\n2. A base.\n4. A switch.\n6. A clip.\n7. A frame of claims " }
+    let words = if jp { ["１、", "２又は", "４から", "６までのいずれかに記載。"] }
+        else { ["1, ", "2, or ", "4 through ", "6."] }
+    let endings = ["\n ", "\r\n\t", "\r　", "\n", " "]
+    let text = intro
+    for word in words {
+        text.push(endings[t.pick(endings.len())])
+        text.push(word)
+    }
+    text.push(" // trial $seed")
+    let style: Style = if jp { .Jp } else { .Us }
+    let draft = draft_of(style, text, .Utf16)
+    assert draft.claims.len() == 5 && draft.links.len() == 3
+    assert draft.links[0].first.id == 1 && draft.links[1].first.id == 2
+    assert draft.links[2].first.id == 4 && draft.links[2].last.id == 6
+    for link in draft.links { assert link.owner == 7 }
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 1 && warnings[0].range == span(draft.links[2])
+    assert warnings[0].message.contains(label(style, 5))
+}

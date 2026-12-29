@@ -16,19 +16,25 @@ priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client
     session.drafts.insert(doc.uri().to_owned(), move draft)
 }
 
-priv fn forget(mut session: Session, uri: str) { let _ = session.drafts.remove(uri) }
-
-priv fn close(mut session: Session, uri: str, mut _client: heme.Client) { forget(mut session, uri) }
+priv fn removed(mut session: Session, _workspace: heme.Workspace, uri: str, _reason: heme.Removal, mut _client: heme.Client) {
+    let _ = session.drafts.remove(uri)
+}
 
 priv fn target(draft: Draft, pos: heme.Position) -> Option<Mark> {
+    // A keyboard caret rests just after a token. An actual hit at this
+    // position always wins over a token that merely ends here.
+    let previous: Option<Mark> = .None
     for claim in draft.claims {
         if claim.heading.range.contains(pos) { return .Some(claim.heading) }
+        if claim.heading.range.end == pos { previous = .Some(claim.heading) }
     }
     for link in draft.links {
         if link.first.range.contains(pos) { return .Some(link.first) }
         if link.last.range.contains(pos) { return .Some(link.last) }
+        if link.first.range.end == pos { previous = .Some(link.first) }
+        if link.last.range.end == pos { previous = .Some(link.last) }
     }
-    .None
+    previous
 }
 
 priv fn describe(draft: Draft, id: u64) -> str {
@@ -60,19 +66,19 @@ priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> he
     .Value(heme.Hover { text: describe(draft, mark.id), range: .Some(mark.range) })
 }
 
-priv fn locations(draft: Draft, uri: str, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {
+priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {
     let result: Vec<heme.Location> = []
     if headings {
         for claim in draft.claims {
             if claim.heading.id == id {
-                result.push(heme.Location { uri: uri.clone(), range: claim.heading.range })
+                result.push(doc.location(claim.heading.range))
             }
         }
     }
     if links {
         for link in draft.links {
             if mention(link, id) is .Some(range) {
-                result.push(heme.Location { uri: uri.clone(), range })
+                result.push(doc.location(range))
             }
         }
     }
@@ -80,24 +86,21 @@ priv fn locations(draft: Draft, uri: str, id: u64, headings: bool, links: bool) 
 }
 
 priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
-    let uri = ctx.document.uri().to_owned()
-    let .Some(draft) = session.drafts.get_view(uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, uri, mark.id, true, false))
+    .Value(locations(draft, ctx.document, mark.id, true, false))
 }
 
 priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
-    let uri = ctx.document.uri().to_owned()
-    let .Some(draft) = session.drafts.get_view(uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, uri, mark.id, include, true))
+    .Value(locations(draft, ctx.document, mark.id, include, true))
 }
 
 priv fn server() -> heme.Server<Session> {
     let handlers = heme.Handlers<Session> {
         analyze: .Some(analyze)
-        invalidated: .Some(forget)
-        close: .Some(close)
+        removed: .Some(removed)
         hover: .Some(hover)
         definition: .Some(definition)
         references: .Some(references)
@@ -105,7 +108,7 @@ priv fn server() -> heme.Server<Session> {
         completion: .Some(complete)
         completion_triggers: ["項"]
     }
-    heme.Server.with_handlers(move Session {}, move handlers)
+    heme.Server.new(move Session {}, move handlers)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {

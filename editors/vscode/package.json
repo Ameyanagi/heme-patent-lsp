@@ -11,7 +11,9 @@
     "vscode": "^1.91.0"
   },
   "main": "./extension.cjs",
+  "activationEvents": ["onLanguage:heme-patent-us", "onLanguage:heme-patent-jp"],
   "capabilities": {
+    "virtualWorkspaces": false,
     "untrustedWorkspaces": {
       "supported": true
     }
