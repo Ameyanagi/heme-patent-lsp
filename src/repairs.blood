@@ -1,0 +1,126 @@
+namespace patentls
+
+// Each choice replaces one complete token. The caller must supply the
+// current document and its matching, already diagnosed index.
+priv struct Repair { title: str, edit: heme.TextEdit }
+priv const MAX_REPAIRS: u64 = 4
+
+priv fn selected_missing(draft: Draft, selection: heme.Range) -> Option<Mark> {
+    for notice in draft.reported_missing {
+        if notice.range == selection || (selection.start == selection.end &&
+            (notice.range.contains(selection.start) || selection.start == notice.range.end)) {
+            return .Some(notice)
+        }
+    }
+    .None
+}
+
+// With unique headings all references by the same owner are adjacent.
+// Reject a group even if its other entries happen to resolve correctly.
+priv fn single_owner(draft: Draft, mark: Mark) -> Option<u64> {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(mark.range.start) })
+    if after == 0 { return .None }
+    let link = draft.links[after - 1]
+    if link.first != mark || link.last != mark { return .None }
+    if after > 1 && draft.links[after - 2].owner == link.owner { return .None }
+    if after < draft.links.len() && draft.links[after].owner == link.owner { return .None }
+    draft.first_claim.lookup(link.owner)
+}
+
+// Accept a narrower grammar than navigation. In particular an unfinished
+// list, a wrapped introducer or a following measurement can be ambiguous.
+priv fn explicit_reference(style: Style, s: str, n: Number, final_line: bool) -> bool {
+    let tail = spaces(s, n.end)
+    let suffix: view str = s[tail..]
+    if style == .Jp {
+        if !s[..trimmed_end(s[..n.start])].ends_with("請求項") { return false }
+        if suffix.starts_with("のいずれ") || suffix.starts_with("の何れ") { return false }
+        return suffix.starts_with("に記載") || suffix.starts_with("で規定") || suffix.starts_with("の") ||
+            (final_line && (suffix == "。" || suffix.is_empty()))
+    }
+    let .Some(at) = word_before(s, n.start, "claim") else { return false }
+    let .Some(intro) = intro_at(style, s, at) else { return false }
+    if intro.plural || word_before(s, at, "or").is_some() || word_before(s, at, "and").is_some() { return false }
+    if final_line && (suffix == "." || suffix.is_empty()) { return true }
+    suffix.starts_with(",") && after_word(s, spaces(s, tail + 1), "wherein").is_some()
+}
+
+priv fn repair_width(doc: heme.Document, style: Style, mark: Mark, owner: Claim) -> Option<bool> {
+    let line = mark.range.start.line
+    let raw = doc.line(line)?
+    let s: view str = raw[..trimmed_end(raw[..comment_start(raw)])]
+    let start = doc.offset_at(mark.range.start)? - doc.line_start(line)?
+    if start >= s.len() { return .None }
+    let n = number(s, start)?
+    if n.id != mark.id || doc.line_range(line, start, n.end)? != mark.range { return .None }
+    let wide = s.byte(start) >= 128
+    if s[start..n.end] != digits(n.id, wide) || !explicit_reference(style, s, n, line == owner.block.end.line) {
+        return .None
+    }
+    .Some(wide)
+}
+
+// A canceled row may be deliberately absent from the heading index. Check
+// the recorded markers and also a label beginning on the next body line.
+priv fn has_status(draft: Draft) -> bool {
+    if draft.skipped_us_heading { return true }
+    for claim in draft.claims {
+        let s = claim.preview
+        if draft.style == .Us {
+            if claim.has_status || status(s, 0).is_some() { return true }
+        } else if s.starts_with("（") || s.starts_with("(") || s.starts_with("削除") ||
+            s.starts_with("補正") || s.starts_with("取消") { return true }
+    }
+    false
+}
+
+// Keep the identifying excerpt on one line. Skip previews with direction
+// controls or editor icon syntax that could misrepresent a menu entry.
+priv fn safe_excerpt(s: str) -> bool {
+    if s.is_empty() || s.contains("$(") { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x061c || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { return false }
+    }
+    true
+}
+
+priv fn repair_candidates(doc: heme.Document, draft: Draft, selection: heme.Range) -> Vec<Repair> from {} {
+    let jp = draft.style == .Jp
+    if draft.limited || !draft.ambiguous.is_empty() || doc.language_id() != (if jp { JP_LANGUAGE } else { US_LANGUAGE }) {
+        return []
+    }
+    let .Some(mark) = selected_missing(draft, selection) else { return [] }
+    if draft.first_claim.contains(mark.id) || doc.offset_at(selection.start).is_none() { return [] }
+    let .Some(owner) = single_owner(draft, mark) else { return [] }
+    let source = draft.claims[owner]
+    let .Some(wide) = repair_width(doc, draft.style, mark, source) else { return [] }
+    if owner == 0 || has_status(draft) { return [] }
+
+    // Offer earlier numbers in document order without ranking. A dependent
+    // choice must itself lead through single, resolved, earlier references.
+    let accepted = Set.new<u64>()
+    let result: Vec<Repair> = []
+    let next: u64 = 0
+    for i in 0..owner {
+        let claim = draft.claims[i]
+        let id = claim.heading.id
+        let start = next
+        while next < draft.links.len() && draft.links[next].owner == id { next += 1 }
+        if id >= source.heading.id || !safe_excerpt(claim.preview) { continue }
+        if next > start {
+            let link = draft.links[start]
+            if next != start + 1 || link.first != link.last || link.first.id >= id || !accepted.contains(link.first.id) {
+                continue
+            }
+        }
+        let _ = accepted.insert(id)
+        let name = label(draft.style, id)
+        let snippet = bounded_excerpt(claim.preview, if jp { 24 } else { 46 })
+        let title = if jp { "引用を$nameに変更 — $snippet" } else { "Change reference to $name — $snippet" }
+        let edit = heme.TextEdit { range: mark.range, new_text: digits(id, wide) }
+        result.push(Repair { title, edit })
+        if result.len() == MAX_REPAIRS { break }
+    }
+    result
+}

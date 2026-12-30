@@ -9,7 +9,8 @@ priv fn snapshot(style: Style, move text: str, encoding: heme.Encoding, version:
 // endpoints, duplicate maps and the diagnostic order and related locations.
 priv fn equivalent(a: Draft, b: Draft) -> bool {
     if a.style != b.style || a.limited != b.limited || a.sectioned != b.sectioned ||
-        a.claims != b.claims || a.links != b.links || a.first_claim.len() != b.first_claim.len() ||
+        a.skipped_us_heading != b.skipped_us_heading || a.claims != b.claims || a.links != b.links ||
+        a.first_claim.len() != b.first_claim.len() ||
         a.ambiguous.len() != b.ambiguous.len() { return false }
     for claim in b.claims {
         let id = claim.heading.id
@@ -41,7 +42,7 @@ test "localized US edits preserve previews, duplicate owners, wrapped ranges and
     let line = "2. A lamp of claim 1."
     for replacement in ["２. A lamp of claim\n   ９.", "1. A duplicate of claim 4.", "6. A shade.",
         "2. A lamp.\n  A lens of claims 1-3.", "   A continuation of claim 4.",
-        "2. A lamp.\n5. A ring of claim 2.", "", "2. A lamp of claim 1. // claim 33"] {
+        "2. A lamp.\n5. A ring of claim 2.", "", "2. A lamp of claim 1. // claim 33", "2. (new) A lamp."] {
         compare_change(.Us, source, source.replace(line, replacement), true)
     }
     compare_change(.Us, source, source.replace("   2 or 1.", "　４, or 3."), true)

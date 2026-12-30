@@ -1,7 +1,8 @@
 namespace patentls
 
 // A claims marker anywhere in the file changes the interpretation of its
-// preamble. Rebuild on edits to section boundaries in either snapshot.
+// preamble. Rebuild on edits to section boundaries in either snapshot,
+// including the US status rows recorded by skipped_us_heading.
 priv fn has_boundary(doc: heme.Document, style: Style, first: u64, after: u64) -> bool {
     for i in first..after {
         let .Some(line) = doc.line(i) else { return true }

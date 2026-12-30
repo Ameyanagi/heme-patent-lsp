@@ -22,12 +22,14 @@ priv struct Link {
 priv struct Claim {
     heading: Mark
     block: heme.Range
+    has_status: bool = false
     preview: str = ""
 }
 
 priv struct Draft {
     style: Style
     sectioned: bool = false
+    skipped_us_heading: bool = false
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
     ambiguous: Set<u64> = Set.new<u64>()
@@ -118,10 +120,14 @@ priv fn has_claims_section(doc: heme.Document, style: Style) -> bool {
 }
 
 priv fn excerpt(body: str) -> str {
+    bounded_excerpt(body, 140)
+}
+
+priv fn bounded_excerpt(body: str, limit: u64) -> str {
     let start = spaces(body, 0)
     let s: view str = body[start..].trim_end_view()
     let end: u64 = 0
-    for _ in 0..140 {
+    for _ in 0..limit {
         if end == s.len() { break }
         end += std.text.scalar_len(s.byte(end))
     }
@@ -213,7 +219,7 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
         let block = heme.Range { start: begin, end: mark.range.end }
         let index = draft.claims.len()
         record_id(mut draft, mark.id, index)
-        draft.claims.push(Claim { heading: mark, block })
+        draft.claims.push(Claim { heading: mark, block, has_status: h.has_status })
         reader.active = true
         if draft.style is .Us {
             reader.heading_indent = indent(s, start)
@@ -259,7 +265,13 @@ priv fn scan_lines(doc: heme.Document, style: Style, first: u64, after: u64, ini
                 if start == s.len() { continue }
             },
             .Other => { enabled = false; reader.active = false; continue },
-            .Boundary => { reader.active = false; continue },
+            .Boundary => {
+                // A US status-only row or an unfinished named heading can
+                // account for a missing number without declaring a claim.
+                if style == .Us { draft.skipped_us_heading = true }
+                reader.active = false
+                continue
+            },
             .Body => (),
         }
         if !enabled { continue }

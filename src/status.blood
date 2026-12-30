@@ -1,7 +1,7 @@
 namespace patentls
 
-// Recognize a small subset of US listing syntax. No claim status is
-// retained or used to infer a legal relationship.
+// Recognize a small subset of US listing syntax. Remember only whether a
+// label was present. No legal relationship is inferred.
 @derive(Copy)
 priv struct Status { end: u64, empty: bool }
 
