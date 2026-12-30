@@ -1,5 +1,13 @@
 # Heme Patent Claims
 
+> **The US and Japanese tools now ship separately.** Choose [Heme US Patent](https://github.com/Ameyanagi/heme-us-patent-lsp) for `.uspat` drafts or [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp) for `.jppat` drafts. You can install either extension or both.
+>
+> Disable or uninstall `heme-local.heme-patent` before installing its successors to avoid duplicate results. Reload VS Code. The language IDs `heme-patent-us` and `heme-patent-jp` are unchanged. Existing drafts need no conversion.
+>
+> 米国向けと日本向けの拡張機能を分けました。旧版を無効化してから、必要な方をインストールしてください。両方を併用できます。
+
+## Previous combined version
+
 Follow numbered references while editing a US or Japanese patent claim draft in VS Code. The [Blood](https://github.com/anomalyco/blood) server uses [Heme](https://github.com/Ameyanagi/heme-lsp) for LSP over standard I/O. It keeps a separate in-memory index for each open document.
 
 | Plain-text draft | Heading | Reference | VS Code language ID |

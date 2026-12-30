@@ -1,5 +1,13 @@
 # Heme Patent Claims
 
+> **The US and Japanese tools now ship separately.** Choose [Heme US Patent](https://github.com/Ameyanagi/heme-us-patent-lsp) for `.uspat` drafts or [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp) for `.jppat` drafts. You can install either extension or both.
+>
+> Disable or uninstall `heme-local.heme-patent` before installing its successors to avoid duplicate results. Reload VS Code. The language IDs `heme-patent-us` and `heme-patent-jp` are unchanged. Existing drafts need no conversion.
+>
+> 米国向けと日本向けの拡張機能を分けました。旧版を無効化してから、必要な方をインストールしてください。両方を併用できます。
+
+## Previous combined version
+
 Press **Ctrl+Shift+P** and choose **Heme Patent: Open US Example** or
 **Heme Patent: Open Japanese Example**. Each command opens a new unsaved copy.
 The last claim contains a deliberate broken reference. Place the caret on

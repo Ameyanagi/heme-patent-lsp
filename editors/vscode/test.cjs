@@ -34,6 +34,31 @@ async function fixes(doc, selection, kind = 'quickfix') {
   return (actions ?? []).filter(action => /^(Change reference to Claim |引用を請求項)/.test(action.title))
 }
 
+// VS Code cancels pending actions when its provider registry changes during
+// startup. A late cancellation can turn three returned actions into [].
+// Several registrations may overlap startup. Wait at most 600 ms in total
+// between attempts, only for expected actions on the unchanged draft.
+// https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeAction.ts#L143-L148
+async function offeredFixes(sample, doc, selection) {
+  const { version, languageId } = doc
+  assert.equal(languageId, sample.id)
+  const checkSnapshot = () => assert.ok(!doc.isClosed && doc.version === version && doc.languageId === languageId,
+    'The draft must stay open and unchanged during a Quick Fix lookup')
+  for (const delay of [0, 40, 80, 160, 320]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    checkSnapshot()
+    let actions
+    try {
+      actions = await fixes(doc, selection)
+    } catch (error) {
+      if (error?.name !== 'Canceled' && error?.name !== 'Cancelled') throw error
+    }
+    checkSnapshot()
+    if (actions?.length) return actions
+  }
+  return []
+}
+
 async function exerciseQuickFix(sample, doc, warning, outline) {
   const before = doc.getText()
   const dirty = doc.isDirty
@@ -46,7 +71,7 @@ async function exerciseQuickFix(sample, doc, warning, outline) {
   assert.deepEqual(await fixes(doc, outline[4].range), [])
   let selected
   for (const selection of [range, new vscode.Range(range.start, range.start), new vscode.Range(range.end, range.end)]) {
-    const actions = await fixes(doc, selection)
+    const actions = await offeredFixes(sample, doc, selection)
     assert.equal(actions.length, 3, `Expected 3 choices for ${sample.id} at ${selection.start.character}`)
     for (const [i, action] of actions.entries()) {
       assert.equal(action.kind?.value, 'quickfix')
