@@ -188,3 +188,83 @@ test "an unreported missing number cannot be repaired using the warning summary"
     assert repair_candidates(doc, draft, warnings[WARNING_LIMIT].range).is_empty()
     assert repair_candidates(doc, draft, draft.links[WARNING_LIMIT + 1].first.range).is_empty()
 }
+
+test "nonstandard status markers cannot supply or receive a repair" {
+    for body in ["(Canceled herewith)", "[Canceled]", "Canceled.", "Cancelled.", "[Cancelled herewith]"] {
+        assert choices(.Us, "1. $body\n2. A lamp of claim 9.").is_empty()
+        assert choices(.Us, "1. A lamp.\n2. $body A lamp of claim 9.").is_empty()
+    }
+    for body in ["［削除］", "【削除】", "欠番", "[削除]", "（削除）"] {
+        assert choices(.Jp, "【請求項１】$body\n【請求項２】請求項９に記載の灯。").is_empty()
+        assert choices(.Jp, "【請求項１】灯。\n【請求項２】$body請求項９に記載の灯。").is_empty()
+    }
+}
+
+test "unparsed or foreign dependencies in the source, target or its ancestors block repair" {
+    for phrase in ["any preceding claim", "claims one or two", "the previous claim.", "claims 1/7",
+        "U.S. Pat. No. 9,123,456 claim 9, wherein", "any earlier claim\n   or claims two and three"] {
+        assert choices(.Us, "1. A lamp of $phrase.\n2. A lamp of claim 1.\n3. A shade of claim 9.").is_empty()
+        assert choices(.Us, "1. A lamp.\n2. The lamp of $phrase\n   or a shade of claim 9.").is_empty()
+    }
+    for phrase in ["上記いずれかの請求項", "請求項一又は二", "特許第１２３４５６７号の請求項９に記載", "請求項１―２"] {
+        assert choices(.Jp, "【請求項１】$phrase。\n【請求項２】請求項１の灯。\n【請求項３】請求項９に記載。").is_empty()
+        assert choices(.Jp, "【請求項１】灯。\n【請求項２】$phrase。\n　請求項９に記載の灯。").is_empty()
+    }
+    assert choices(.Us, "1. A lamp.\n2. U.S. Pat. No. 9,123,456 claim 9, wherein the lamp is blue.").is_empty()
+    assert choices(.Jp, "【請求項１】灯。\n【請求項２】特許第１２３４５６７号の請求項９に記載の灯。").is_empty()
+}
+
+test "bounded choices count only eligible omissions and expose differing words past a shared opening" {
+    let stem = "A detector with a light source attached to a frame and having"
+    let options = choices(.Us, "1. $stem red pins.\n2. $stem blue pins.\n3. A lens.\n4. A shade.\n5. A cap of claim 88.\n6. A pin of claim 2.\n7. A lamp of claim 9.")
+    assert options.len() == 4
+    assert options[0].title.contains("red") && options[1].title.contains("blue")
+    assert options[3].title.contains("1 omitted")
+    let jp_stem = "照明装置の光源を支持する台座に設けられた取付部に固定された"
+    let other = choices(.Jp, "【請求項１】$jp_stem赤色のピン。\n【請求項２】$jp_stem青色のピン。\n【請求項３】蓋。\n【請求項４】台。\n【請求項５】板。\n【請求項６】枠。\n【請求項７】請求項９の灯。")
+    assert other.len() == 4 && other[0].title.contains("赤色") && other[1].title.contains("青色")
+    assert other[3].title.contains("２件省略")
+}
+
+test "a status list between claims suppresses repairs without adding local warnings" {
+    for row in ["Claims 3, 4 (canceled)", "Claims 3 and 4 (canceled)", "Claims 3, 4 and 6–8 (canceled)"] {
+        let text = "1. A device.\n2. The device of claim 1.\n$row\n5. The device of claim 9."
+        let draft = us(text)
+        let warnings = diagnostics(draft)
+        assert draft.listing_marker && draft.links.len() == 2
+        assert warnings.len() == 1 && warnings[0].message.starts_with("Claim 5 refers to Claim 9,")
+        assert choices(.Us, text.clone()).is_empty()
+    }
+    assert choices(.Us, "1. (Withdrawn - Previously Presented) A pin.\n2. A pin of claim 9.").is_empty()
+    for row in ["【請求項２】［削除］", "【請求項２】\n【削除】", "【削除】"] {
+        assert choices(.Jp, "【請求項１】ピン。\n$row\n【請求項３】請求項９に記載のピン。").is_empty()
+    }
+}
+
+test "deleting a list or range number cannot turn the remaining explicit word into a single reference" {
+    for lead in ["請求項又は", "又は", "請求項～", "～", "あるいは　", "並びに", "ないし", "から", "及び／又は", "　又は\n　"] {
+        assert choices(.Jp, "【請求項１】ピン。\n【請求項２】$lead請求項９に記載のピン。").is_empty()
+    }
+    for lead in ["claim , ", "claim or ", "claim - ", "through ", "or ", "and/or ", "claims one and "] {
+        assert choices(.Us, "1. A pin.\n2. A pin of ${lead}claim 9.").is_empty()
+    }
+}
+
+test "multiple dependent language and unfinished Japanese tails have no repair" {
+    for tail in ["のうちいずれか１項に記載のピン。", "の　いずれか１項に記載のピン。", "の何れか。", "のうち一つ。",
+        "に記載のピン、又は", "に記載のピン、又は請求項", "に記載のピン、\n　又は", "に記載のピン、", "に記載のピン、あるいは"] {
+        assert choices(.Jp, "【請求項１】ピン。\n【請求項２】請求項９$tail").is_empty()
+    }
+}
+
+test "component labels and a following Japanese heading do not hide otherwise safe references" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let text = "【請求項１】（Ａ）樹脂と（Ｂ）硬化剤を含む組成物。\n【請求項２】💧請求項９。【請求項３】蓋。"
+        let doc = snapshot(.Jp, move text, encoding, 1)
+        let draft = parse(doc, .Jp)
+        let range = findings(mut draft, doc)[0].range
+        let options = repair_candidates(doc, draft, range)
+        assert options.len() == 1 && options[0].edit.new_text == "１"
+        assert options[0].edit.range == range && options[0].title.contains("（Ａ）樹脂")
+    }
+}

@@ -304,3 +304,26 @@ test "continuation prose at the left margin does not terminate numbered steps" {
     assert draft.claims[0].block.end.line == 3 && draft.claims[1].heading.range.start.line == 4
     assert diagnostics(draft).is_empty()
 }
+
+test "an explicit connector lets a wrapped bare Claim line stay inside its owner" {
+    for lead in ["The lamp according to", "The lamp of", "A lamp as in", "A part defined by"] {
+        for heading in ["  Claim 1", "CLAIM 1", "Claim １"] {
+            let draft = us("1. A lamp.\n2. $lead\n$heading\n    with a shade of claim 9.\n3. A switch.")
+            assert draft.claims.len() == 3 && draft.claims[1].block.end.line == 3
+            assert draft.links.len() == 2 && draft.links[0].owner == 2 && draft.links[0].first.id == 1
+            assert draft.links[1].owner == 2 && draft.links[1].first.id == 9
+            let warnings = diagnostics(draft)
+            assert warnings.len() == 1 && warnings[0].message.starts_with("Claim 2 refers to Claim 9,")
+        }
+    }
+    for text in ["1. A lamp.\nClaim 2", "1. A lamp of\n\nClaim 2", "1. A lamp of // a note\nClaim 2"] {
+        let draft = us("$text\n   A frame of claim 9.")
+        assert draft.claims.len() == 1 && draft.links.is_empty()
+    }
+}
+
+test "kanji words do not silently become numeric claim identifiers" {
+    let draft = jp("【請求項一】灯。\n【請求項２】請求項一に記載の灯。\n【請求項３】請求項２に記載の台。")
+    assert draft.claims.len() == 2 && draft.links.len() == 1 && draft.links[0].first.id == 2
+    assert diagnostics(draft).is_empty()
+}

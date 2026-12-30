@@ -23,13 +23,14 @@ priv struct Claim {
     heading: Mark
     block: heme.Range
     has_status: bool = false
+    reference_words: u64 = 0
     preview: str = ""
 }
 
 priv struct Draft {
     style: Style
     sectioned: bool = false
-    skipped_us_heading: bool = false
+    listing_marker: bool = false
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
     ambiguous: Set<u64> = Set.new<u64>()
@@ -142,6 +143,7 @@ priv struct Reader {
     heading_indent: u64 = 0
     step_indent: Option<u64> = .None
     introduces_steps: bool = false
+    joined_next_line: bool = false
 }
 
 priv fn indent(line: str, start: u64) -> u64 {
@@ -157,6 +159,27 @@ priv fn introduces_steps(s: str) -> bool {
     if s[..end].ends_with(":") { return true }
     if end < 8 || !s.is_char_boundary(end - 2) || !folded_at(s, end - 2, "of") { return false }
     word_before(s, end - 2, "steps").is_some()
+}
+
+// "Claim 1" alone might be an unfinished heading. Only treat it as body
+// text if the preceding physical line clearly leads into a reference.
+priv fn expects_reference(doc: heme.Document, line: u64) -> bool {
+    if line == 0 { return false }
+    let .Some(s) = doc.line(line - 1) else { return false }
+    if comment_start(s) < s.len() { return false }
+    let end = trimmed_end(s)
+    let at = end
+    while at > 0 && std.text.is_ascii_alpha(s.byte(at - 1)) {
+        if end - at >= 8 { return false }
+        at -= 1
+    }
+    if at == end { return false }
+    let raw: view str = s[at..end]
+    let word = std.text.ascii_lower_str(raw.to_owned())
+    match word {
+        "to" | "of" | "in" | "by" | "from" | "under" | "and" | "or" | "through" => true,
+        _ => false,
+    }
 }
 
 // A deeper numbered list after a colon or "steps of" belongs to the
@@ -175,7 +198,8 @@ priv fn method_step(mut reader: Reader, s: str, start: u64) -> bool {
 
 priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<Slot>, owner: u64, mut reader: Reader) {
     let step = initial
-    while step is .Some(slot) {
+    while step is .Some(current) {
+        let slot = continued_list(s, current, reader.joined_next_line)
         if slot.at == s.len() {
             reader.pending = .Some(slot)
             return
@@ -233,6 +257,7 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
     if !reader.active { return }
     let index = draft.claims.len() - 1
     if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
+    draft.claims[index].reference_words = reference_words(draft.style, s, body, draft.claims[index].reference_words)
     let owner = draft.claims[index].heading.id
     let initial = if wrapped.is_some() { wrapped } else { first_slot(draft.style, s, body) }
     scan_links(mut draft, mut col, s, initial, owner, mut reader)
@@ -268,13 +293,17 @@ priv fn scan_lines(doc: heme.Document, style: Style, first: u64, after: u64, ini
             .Boundary => {
                 // A US status-only row or an unfinished named heading can
                 // account for a missing number without declaring a claim.
-                if style == .Us { draft.skipped_us_heading = true }
-                reader.active = false
-                continue
+                if style == .Us || jp_status(s[start..]) { draft.listing_marker = true }
+                if style != .Us || !reader.active || !incomplete_heading(s[start..trimmed_end(s)]) ||
+                    !expects_reference(doc, i) {
+                    reader.active = false
+                    continue
+                }
             },
             .Body => (),
         }
         if !enabled { continue }
+        reader.joined_next_line = style == .Us && s.len() == line.len() && joins_next(doc, i, s)
         let col = Columns { line: i, encoding: doc.encoding() }
         // Japanese headings can start on the same line as the previous body.
         if style is .Jp {

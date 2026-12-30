@@ -9,7 +9,7 @@ priv fn snapshot(style: Style, move text: str, encoding: heme.Encoding, version:
 // endpoints, duplicate maps and the diagnostic order and related locations.
 priv fn equivalent(a: Draft, b: Draft) -> bool {
     if a.style != b.style || a.limited != b.limited || a.sectioned != b.sectioned ||
-        a.skipped_us_heading != b.skipped_us_heading || a.claims != b.claims || a.links != b.links ||
+        a.listing_marker != b.listing_marker || a.claims != b.claims || a.links != b.links ||
         a.first_claim.len() != b.first_claim.len() ||
         a.ambiguous.len() != b.ambiguous.len() { return false }
     for claim in b.claims {
@@ -94,6 +94,9 @@ test "random editing sequences match a fresh parse after each cut, paste or line
     let options = ["", "\n", "\r", "\r\n", "💧", "　", "\n   ", "3. ", "９", "2", "9.", "///", "// ", "# ",
         "claim ", "claims 1-", "claim\n    2.", " or ", " to 3 ", "2. A method comprising:", "Claim 4.",
         "【請求項４】", "【請求項１】", "、又は", "請求項１～", "から", "９に記載", "【整理番号】", "【ステップ１】",
+        "特許第１２３４５６７号の", "請求項１―９", "又は請求項", "請求項１ー３", "【削除】", "（Ａ）", "［削除］",
+        " claim 1, 88,\n or 77.", " of\nClaim 1\n", " and 3 or more", " in 2", "U.S. Pat. No. 123456 claim 9",
+        "claims 1/9", "\nClaims 4, 5 and 7–9 (canceled)\n", " any preceding claim", " claim 9 of US 123456",
         "\nWhat is claimed:\n", "\nRemarks\n", "\n【書類名】特許請求の範囲\n", "\n【書類名】図面\n", "\n1. (canceled)\n"]
     let text = if style == .Us {
         "1. A lamp.\r\n2. A lamp of claim 1.\n3. A panel of claims 1 through\r  ２ or 1.\n4. A method comprising:\n   1. a stage;\n   2. a test.\n5. A shade of claim 99.\n"
@@ -164,4 +167,25 @@ test "an edited range containing a repeated endpoint remains navigable after a l
     assert warnings[0].range == endpoint.range
     let options = suggestions(new, draft, endpoint.range.start)
     assert options is .Some(list) && list.items[1].text_edit is .Some(edit) && edit.range == endpoint.range
+}
+
+test "new status, external, wrapped conjunction, lookbehind and punctuation guards survive incremental changes" {
+    let before = "1. A widget.\n2. A widget of claim 1, 99,\n   or 88.\n3. A lamp of claim 9."
+    for line in [" and 9.", "   or 88 mm wide.", "   or 88 or fewer pins.", "   or 88.\n  and claim 2.", ""] {
+        compare_change(.Us, before, before.replace("   or 88.", line), true)
+    }
+    let block = "1. A lamp.\n2. A lamp of\n   Claim 1\n  and a post of claim 9.\n3. A cap."
+    compare_change(.Us, block, block.replace("lamp of", "lamp."), true)
+    for row in ["Claims 3, 4 (canceled)", "Claim 4 [Canceled]", "7. Canceled."] {
+        compare_change(.Us, before, "$before\n$row", false)
+    }
+    for phrase in ["U.S. Pat. No. 9,123,456 claim 9", "claim 9 of U.S. Patent No. 123456",
+        "claim 9 in 3 colors", "claims 1/9", "any preceding claim", "claim 1 and 3 or more screws"] {
+        compare_change(.Us, before, before.replace("claim 9.", "$phrase."), true)
+    }
+    let original = "【請求項１】（Ａ）樹脂。\n【請求項２】請求項９に記載。\n【請求項３】灯。"
+    for phrase in ["特許第１２３４５６７号の請求項９", "請求項１―９", "請求項１ー９", "上記いずれかの請求項", "又は請求項９", "［削除］"] {
+        compare_change(.Jp, original, original.replace("請求項９", phrase), true)
+    }
+    compare_change(.Jp, original, "$original\n【削除】", false)
 }

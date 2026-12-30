@@ -167,3 +167,29 @@ test "an indexed middle item retains its completion when a later conjunction con
         edit.range == middle && edit.new_text == "2"
     assert after is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 2"
 }
+
+test "external identifiers never offer local completions, including while erasing the number" {
+    for style in [Style.Us, Style.Jp] {
+        let text = if style == .Us { "1. A lamp.\n2. A lamp according to U.S. Pat. No. 9,123,456 claim " }
+            else { "【請求項１】灯。\n【請求項２】特許第１２３４５６７号の請求項" }
+        for suffix in ["", "1", "９"] {
+            let doc = snapshot(style, "$text$suffix", .Utf16, 1)
+            let draft = parse(doc, style)
+            let point = draft.claims[1].block.end
+            assert draft.links.is_empty() && target(draft, point).is_none() && suggestions(doc, draft, point).is_none()
+        }
+    }
+}
+
+test "a wrapped singular list supports completion both before its final digits and at the interior item" {
+    let doc = snapshot(.Us, "1. A lamp.\n2. A lamp of claim 1, 99,\n  or ", .Utf16, 1)
+    let draft = parse(doc, .Us)
+    let point = draft.claims[1].block.end
+    let pending = suggestions(doc, draft, point)
+    assert pending is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 1"
+    let entered = snapshot(.Us, "${doc.text()}88.", .Utf16, 2)
+    assert reuse(mut draft, doc, entered)
+    let interior = draft.links[1].first.range
+    let options = suggestions(entered, draft, interior.start)
+    assert options is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.range == interior
+}
