@@ -2,7 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 profile=$(mktemp -d)
-trap 'rm -rf "$profile"' EXIT
+cleanup_profile() {
+  # The editor may finish a cache write just after the test host exits.
+  local status=$?
+  if ! rm -rf -- "$profile" 2>/dev/null; then
+    rm -rf -- "$profile" || echo "Could not completely remove the test profile." >&2
+  fi
+  exit "$status"
+}
+trap cleanup_profile EXIT
 export PATENT_TEST_SAMPLES="$profile/samples"
 mkdir -p "$PATENT_TEST_SAMPLES/.vscode" "$profile/data/User" "$profile/driver" "$profile/extensions"
 cp examples/dew.uspat examples/dew.jppat "$PATENT_TEST_SAMPLES/"
@@ -26,7 +34,7 @@ cat > "$profile/user-settings.json" <<'JSON'
   "chat.disableAIFeatures": true,
   "telemetry.telemetryLevel": "off",
   "extensions.autoCheckUpdates": false,
-  "extensions.autoUpdate": false,
+  "extensions.autoUpdate": "off",
   "security.workspace.trust.startupPrompt": "never",
   "update.mode": "none",
   "workbench.startupEditor": "none"
