@@ -1,0 +1,166 @@
+namespace patentls
+
+priv fn snapshot(style: Style, move text: str, encoding: heme.Encoding, version: i32) -> heme.Document {
+    let language = if style == .Us { US_LANGUAGE } else { JP_LANGUAGE }
+    heme.Document.new("untitled:draft", move language, version, move text, encoding)
+}
+
+// Compare all observable state, including exact preview strings, repeated
+// endpoints, duplicate maps and the diagnostic order and related locations.
+priv fn equivalent(a: Draft, b: Draft) -> bool {
+    if a.style != b.style || a.limited != b.limited || a.sectioned != b.sectioned ||
+        a.claims != b.claims || a.links != b.links || a.first_claim.len() != b.first_claim.len() ||
+        a.ambiguous.len() != b.ambiguous.len() { return false }
+    for claim in b.claims {
+        let id = claim.heading.id
+        if a.first_claim.lookup(id) != b.first_claim.lookup(id) ||
+            a.ambiguous.contains(id) != b.ambiguous.contains(id) { return false }
+    }
+    let left = diagnostics_for(a, "untitled:draft")
+    let right = diagnostics_for(b, "untitled:draft")
+    left.missing == right.missing && std.json.encode(left.warnings) == std.json.encode(right.warnings)
+}
+
+priv fn compare_change(style: Style, before: str, after: str, expected: bool) {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let old = snapshot(style, before.clone(), encoding, 1)
+        let new = snapshot(style, after.clone(), encoding, 2)
+        let draft = parse(old, style)
+        assert reuse(mut draft, old, new) == expected
+        let reference = if expected { parse(new, style) } else { parse(old, style) }
+        assert equivalent(draft, reference)
+        if expected {
+            assert reuse(mut draft, new, old)
+            assert equivalent(draft, parse(old, style))
+        }
+    }
+}
+
+test "localized US edits preserve previews, duplicate owners, wrapped ranges and shifted references" {
+    let source = "What is claimed is:\r\n1. A 💡 lamp.\r\n2. A lamp of claim 1.\r\n3. A lamp of claims 1 through\r\n   2 or 1.\r\n4. A lens of claim 3."
+    let line = "2. A lamp of claim 1."
+    for replacement in ["２. A lamp of claim\n   ９.", "1. A duplicate of claim 4.", "6. A shade.",
+        "2. A lamp.\n  A lens of claims 1-3.", "   A continuation of claim 4.",
+        "2. A lamp.\n5. A ring of claim 2.", "", "2. A lamp of claim 1. // claim 33"] {
+        compare_change(.Us, source, source.replace(line, replacement), true)
+    }
+    compare_change(.Us, source, source.replace("   2 or 1.", "　４, or 3."), true)
+    compare_change(.Us, source, source.replace("3. A lamp", "\n\n3. A lamp"), true)
+    compare_change(.Us, source, source.replace("1. A 💡 lamp.", "1. A 🌧️ case.\r2. Another case."), true)
+    compare_change(.Us, source, "$source\n5. A pin of claim 1.", true)
+}
+
+test "localized Japanese edits preserve adjacent headings, ranges, Unicode and physical line changes" {
+    let source = "【書類名】特許請求の範囲\n【請求項１】灯。\n【請求項２】💧請求項１の灯。\n【請求項３】請求項１から\n　２まで、又は１に記載。\n【請求項４】請求項３。"
+    let line = "【請求項２】💧請求項１の灯。"
+    for replacement in ["【請求項２】\n　🐚請求項９の灯。", "【請求項５】蓋。", "【請求項１】請求項３の灯。",
+        "【請求項２】軸。【請求項６】請求項１又は２の軸。", "　請求項１～３の灯。", ""] {
+        compare_change(.Jp, source, source.replace(line, replacement), true)
+    }
+    compare_change(.Jp, source, source.replace("２まで、又は１", "９まで、又は８"), true)
+    compare_change(.Jp, source, source.replace("請求項１から\n　２", "請求項１～２"), true)
+    compare_change(.Jp, source, source.replace("【請求項１】灯。", "【請求項１】🪟窓。"), true)
+}
+
+test "changed control lines or a swallowed boundary cause an untouched full-rebuild fallback" {
+    let source = "1. A lamp.\n2. A step.\n   3.\n   A switch.\n4. A ring."
+    compare_change(.Us, source, source.replace("2. A step.", "2. The lamp of claim"), false)
+    compare_change(.Us, source, source.replace("2. A step.", "2. A method comprising:"), false)
+    for replacement in ["Claims:", "Claim 2 (canceled):", "Remarks", "What is claimed:"] {
+        compare_change(.Us, source, source.replace("2. A step.", replacement), false)
+    }
+    let jp_source = "【請求項１】灯。【請求項２】軸。\n　請求項１。\n【請求項３】蓋。"
+    compare_change(.Jp, jp_source, jp_source.replace("　請求項１。", "　請求項９。"), false)
+    compare_change(.Jp, jp_source, jp_source.replace("　請求項１。", "【書類名】図面"), false)
+    compare_change(.Jp, jp_source, "【書類名】特許請求の範囲\n$jp_source", false)
+}
+
+test "reuse requires matching document identity, dialect and coordinates" {
+    let old = snapshot(.Us, "1. A shape.\n2. A shape of claim 1.", .Utf16, 1)
+    let draft = parse(old, .Us)
+    assert reuse(mut draft, old, old)
+    let changed = "1. A different shape."
+    let other = heme.Document.new("untitled:other", US_LANGUAGE.clone(), 2, changed.clone(), .Utf16)
+    assert !reuse(mut draft, old, other)
+    assert !reuse(mut draft, old, snapshot(.Jp, changed.clone(), .Utf16, 2))
+    assert !reuse(mut draft, old, snapshot(.Us, changed.clone(), .Utf32, 2))
+    assert equivalent(draft, parse(old, .Us))
+}
+
+test "random editing sequences match a fresh parse after each cut, paste or line break" (seed: u64, mut t: std.Tape) {
+    let style: Style = if t.pick(2) == 0 { .Us } else { .Jp }
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let options = ["", "\n", "\r", "\r\n", "💧", "　", "\n   ", "3. ", "９", "2", "9.", "///", "// ", "# ",
+        "claim ", "claims 1-", "claim\n    2.", " or ", " to 3 ", "2. A method comprising:", "Claim 4.",
+        "【請求項４】", "【請求項１】", "、又は", "請求項１～", "から", "９に記載", "【整理番号】", "【ステップ１】",
+        "\nWhat is claimed:\n", "\nRemarks\n", "\n【書類名】特許請求の範囲\n", "\n【書類名】図面\n", "\n1. (canceled)\n"]
+    let text = if style == .Us {
+        "1. A lamp.\r\n2. A lamp of claim 1.\n3. A panel of claims 1 through\r  ２ or 1.\n4. A method comprising:\n   1. a stage;\n   2. a test.\n5. A shade of claim 99.\n"
+    } else {
+        "【請求項１】灯。\r\n【請求項２】請求項１の灯。\n【請求項３】請求項１～\r　２、又は１の灯。\n【請求項４】枠。\n【請求項５】請求項９９の枠。\n"
+    }
+    if seed % 4 == 0 {
+        let start = if style == .Us { "Claims:\n" } else { "【特許請求の範囲】\n" }
+        text = "$start$text"
+    }
+    let old = snapshot(style, move text, encoding, 1)
+    let draft = parse(old, style)
+    for step in 2..8 {
+        let s = old.text()
+        let start = s.floor_char_boundary(t.pick(s.len() + 1))
+        let end = s.floor_char_boundary(std.num.min(start + t.pick(35), s.len()))
+        let content = "${s[..start]}${options[t.pick(options.len())]}${s[end..]}"
+        let new = snapshot(style, move content, encoding, step.to_i32())
+        if !reuse(mut draft, old, new) {
+            assert equivalent(draft, parse(old, style))
+            draft = parse(new, style)
+        }
+        assert equivalent(draft, parse(new, style))
+        old = move new
+    }
+}
+
+test "a small edit crossing either global index limit cannot publish a partial index" {
+    for headers in [true, false] {
+        let text = if headers { "1. A lamp.\n".repeat(MAX_CLAIMS) }
+            else { "1. A lamp of claims ${"3, ".repeat(MAX_LINKS - 1)}3.\n2. A lamp.\n3. A lens.\n" }
+        let old = snapshot(.Us, text.clone(), .Utf16, 1)
+        let new = snapshot(.Us, "${text}4. A cap of claim 1.\n", .Utf16, 2)
+        let index = parse(old, .Us)
+        let count = index.claims.len()
+        let links = index.links.len()
+        assert !index.limited && !reuse(mut index, old, new)
+        assert index.claims.len() == count && index.links.len() == links
+        // The full parser's limit behavior is exercised in index_tests.
+        let limited = Draft { style: .Us, limited: true }
+        assert !reuse(mut limited, new, old)
+    }
+}
+
+test "preamble and non-claim edits keep the section state across both reuse boundaries" {
+    for style in [Style.Us, Style.Jp] {
+        let text = if style == .Us {
+            "1. Ignore this.\nClaims:\n1. A lamp.\n2. A lamp of claim 1.\nReferences\n3. Skip this too."
+        } else {
+            "【請求項１】Ignore this.\n【特許請求の範囲】\n【請求項１】灯。\n【請求項２】請求項１。\n【書類名】図面\n【請求項３】Skip this too."
+        }
+        compare_change(style, text, text.replace("Ignore this.", "請求項９ claim 9.\n\n"), true)
+        compare_change(style, text, text.replace("Skip this too.", "請求項９ claim 9."), true)
+    }
+}
+
+test "an edited range containing a repeated endpoint remains navigable after a line insertion" {
+    let source = "1. A clip.\n2. A shade.\n3. The clip of claims 2 or 1 through\n  2.\n4. A plate."
+    let old = snapshot(.Us, source.clone(), .Utf16, 1)
+    let new = snapshot(.Us, source.replace("A clip.", "A clip.\r\n   💡 A pin."), .Utf16, 2)
+    let draft = parse(old, .Us)
+    assert reuse(mut draft, old, new) && equivalent(draft, parse(new, .Us))
+    let endpoint = draft.links[1].last
+    assert endpoint.range.start.line == 4
+    assert target(draft, endpoint.range.end) == .Some(endpoint)
+    let warnings = findings(mut draft, new)
+    assert warnings.len() == 1 && warnings[0].code == .Some("repeated-reference")
+    assert warnings[0].range == endpoint.range
+    let options = suggestions(new, draft, endpoint.range.start)
+    assert options is .Some(list) && list.items[1].text_edit is .Some(edit) && edit.range == endpoint.range
+}

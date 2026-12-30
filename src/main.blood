@@ -6,15 +6,27 @@ priv struct Session {
     drafts: Map<str, Draft> = Map.new<str, Draft>()
 }
 
+priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> from {} {
+    let report = diagnostics_for(draft, doc.uri().to_owned())
+    draft.reported_missing = move report.missing
+    move report.warnings
+}
+
 priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
     let style: Style = if doc.language_id() == US_LANGUAGE { .Us }
         else if doc.language_id() == JP_LANGUAGE { .Jp }
         else { client.publish_diagnostics(doc, move []); return }
+    if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
+        let reused = false
+        session.drafts.with_value_mut(index, |mut draft| {
+            reused = draft.style == style && reuse(mut draft, previous, doc)
+            if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
+        })
+        if reused { return }
+    }
     let draft = parse(doc, style)
-    let findings = diagnostics_for(draft, doc.uri().to_owned())
-    draft.reported_missing = move findings.missing
-    client.publish_diagnostics(doc, move findings.warnings)
+    client.publish_diagnostics(doc, findings(mut draft, doc))
     session.drafts.insert(doc.uri().to_owned(), move draft)
 }
 

@@ -2,12 +2,15 @@ namespace patentls
 
 priv const US_LANGUAGE: str = "heme-patent-us"
 priv const JP_LANGUAGE: str = "heme-patent-jp"
+priv const MAX_CLAIMS: u64 = 4096
+priv const MAX_LINKS: u64 = 16384
 
 // A link stores its two printed endpoints. Never allocate one entry per
 // number in a range such as 1–999999.
 @derive(Copy, Eq, Show)
 priv struct Mark { id: u64, range: heme.Range }
 
+@derive(Eq, Show)
 priv struct Link {
     owner: u64
     first: Mark
@@ -15,6 +18,7 @@ priv struct Link {
     repeated: Option<Mark>
 }
 
+@derive(Eq, Show)
 priv struct Claim {
     heading: Mark
     block: heme.Range
@@ -23,12 +27,18 @@ priv struct Claim {
 
 priv struct Draft {
     style: Style
+    sectioned: bool = false
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
     ambiguous: Set<u64> = Set.new<u64>()
     links: Vec<Link> = []
     reported_missing: Vec<Mark> = []
     limited: bool = false
+}
+
+priv fn record_id(mut draft: Draft, id: u64, index: u64) {
+    if draft.first_claim.contains(id) { let _ = draft.ambiguous.insert(id) }
+    else { draft.first_claim.insert(id, index) }
 }
 
 // Avoid repeatedly converting the same Unicode prefix of a long line.
@@ -178,7 +188,7 @@ priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<S
                 draft.links[index].repeated = .Some(mark)
             }
         } else {
-            if draft.links.len() >= 16384 { draft.limited = true; return }
+            if draft.links.len() >= MAX_LINKS { draft.limited = true; return }
             let repeated: Option<Mark> = if reader.seen.insert(mark.id) { .None } else { .Some(mark) }
             draft.links.push(Link { owner, first: mark, last: mark, repeated })
         }
@@ -194,15 +204,15 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
     reader.pending = .None
     let step = draft.style is .Us && method_step(mut reader, s, start)
     if wrapped.is_none() && !step && heading(draft.style, s, start) is .Some(h) {
-        if draft.claims.len() >= 4096 {
+        if draft.claims.len() >= MAX_CLAIMS {
             draft.limited = true
             return
         }
         let begin = col.advance(s, start)
         let mark = col.mark(s, h.number)
         let block = heme.Range { start: begin, end: mark.range.end }
-        if draft.first_claim.contains(mark.id) { let _ = draft.ambiguous.insert(mark.id) }
-        else { draft.first_claim.insert(mark.id, draft.claims.len()) }
+        let index = draft.claims.len()
+        record_id(mut draft, mark.id, index)
         draft.claims.push(Claim { heading: mark, block })
         reader.active = true
         if draft.style is .Us {
@@ -225,10 +235,18 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
 }
 
 priv fn parse(doc: heme.Document, style: Style) -> Draft {
+    let sectioned = has_claims_section(doc, style)
+    let draft = scan_lines(doc, style, 0, doc.line_count(), !sectioned)
+    draft.sectioned = sectioned
+    draft
+}
+
+// Both the complete parser and the edit path use this same state machine.
+priv fn scan_lines(doc: heme.Document, style: Style, first: u64, after: u64, initially_enabled: bool) -> Draft {
     let draft = Draft { style }
-    let enabled = !has_claims_section(doc, style)
+    let enabled = initially_enabled
     let reader = Reader {}
-    for i in 0..doc.line_count() {
+    for i in first..after {
         let .Some(line) = doc.line(i) else { continue }
         let s: view str = line[..comment_start(line)]
         let start = spaces(s, 0)

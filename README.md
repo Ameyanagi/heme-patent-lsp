@@ -70,7 +70,9 @@ The server reports at most one warning per citation entry and shows the first 10
 
 Overlapping intervals trigger a duplicate warning only when a printed endpoint repeats. Gaps alone, implied relationships such as “any preceding claim,” legal dependency rules, amendment status and cross-file links are outside the checks. Use one claim set per document. There is no PDF, DOCX or XML importer.
 
-The server accepts Heme's incremental changes and rebuilds the affected draft's index on each committed edit. A range occupies one index entry. Documents above 4,096 headings or 16,384 citation entries get an informational message and no partial index. Heme limits LSP payloads to 16 MiB.
+For local edits, the server uses Heme's changed lines to rescan from the preceding heading through the next unchanged heading. It shifts later positions and rechecks diagnostics across the draft, so adding a heading can clear warnings elsewhere. A changed section label, an ambiguous boundary or a lost heading at the end of that scan triggers a full rebuild.
+
+A range occupies one index entry. Documents above 4,096 headings or 16,384 citation entries get an informational message and no partial index. Heme limits LSP payloads to 16 MiB.
 
 The VS Code client activates on a draft language or example command. Only `file` and `untitled` documents in the two patent languages are sent to the server. The client starts a fixed extension-local executable in its own binary directory and accepts no workspace command or download URL. The server declares only `.Stdio` and uses the editor's text. Analysis works offline after installation. This describes this extension's behavior, independently of other editor features or extensions.
 
@@ -89,7 +91,9 @@ scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged
 ```
 
-The seed sweep runs just the randomized tests. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. Install Xvfb and xauth for the isolated editor tests. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
+The seed sweep runs the randomized tests, including comparisons with a fresh parse after each edit. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. Install Xvfb and xauth for the isolated editor tests. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
+
+To compare update costs, run `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. The [paired Blood benchmarks](src/benchmark_tests.blood) alternate a reference edit and undo in 32- and 512-claim drafts. The `lines` pairs insert and remove a continuation in 512-claim drafts. The `full` and `edit` paths both compute diagnostics. The timings exclude snapshot creation and editor communication.
 
 Both editor tests use disposable profiles and synthetic files in Restricted Mode. The first links the built source extension and starts with the US language. The second installs the VSIX with the VS Code CLI and starts with Japanese. Each tests two cold starts, one by filename and one by example command. A separate development extension containing only metadata hosts the tests. They check scoped defaults, activation, navigation, edits, undo, mode changes and unchanged files and settings. They also verify the child executable and working directory before stopping that test server and checking recovery.
 
