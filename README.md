@@ -16,15 +16,15 @@ Use Linux x64, Blood 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip a
 ```sh
 scripts/package.sh
 code --install-extension "$PWD/dist/heme-patent-linux-x64.vsix"
-code examples/dew.uspat examples/dew.jppat
 ```
 
-The first command builds the native server and packages a **local, unsigned Linux x64 VSIX**. The second installs it in the selected VS Code profile. There is no Marketplace publishing step. To try the development extension without installing it, use the following commands instead.
+The first command builds the native server and packages a **local, unsigned Linux x64 VSIX**. The second installs it in the selected VS Code profile. There is no Marketplace publishing step.
 
-```sh
-scripts/build.sh
-code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.uspat examples/dew.jppat
-```
+Press **Ctrl+Shift+P**, type **Heme Patent**, and choose **Heme Patent: Open US Example** or **Heme Patent: Open Japanese Example**. Each command opens a fresh, unsaved copy of its bundled sample in the right language. It works in Restricted Mode. Try editing the sample and pressing **Ctrl+Z** to undo a change.
+
+For your own draft, open a `.uspat` or `.jppat` file. You can also press **Ctrl+N** or open a local text file, then press **Ctrl+K**, **M** and select **US Patent Claims** or **Japanese Patent Claims**. A regular `.txt` stays plain text unless you choose a draft language. Switching back to **Plain Text** clears the draft's warnings. These commands leave the files and your settings unchanged.
+
+Hover over the **Language Status** icon near the language name to see whether Heme Patent is starting, active or stopped. The checks run locally on the current draft. Both patent languages wrap prose by default. The Japanese mode allows ordinary Japanese text and the ideographic space (U+3000) while retaining highlighting for other invisible characters and bidirectional controls.
 
 Both examples are synthetic. Each contains one deliberate broken link in its last claim.
 
@@ -32,7 +32,14 @@ Both examples are synthetic. Each contains one deliberate broken link in its las
 2. Hover over the printed number in a reference to see the heading's line number, first nonempty body line and count of direct references. **Go to Definition** (F12) opens the heading. A duplicate number lists all matching headings. Keyboard navigation works on the number or immediately after its last digit.
 3. Delete the last reference's `9` or `９`. Run **Trigger Suggest** (Ctrl+Space) just after `claim ` or `請求項` and choose the second claim. Completion replaces the digits and leaves the surrounding text alone. The warning clears as you edit.
 
-日本語の草稿には `.jppat` を使用します。請求項番号にカーソルを置き、F12 で見出しに、Shift+F12 で引用箇所の一覧に移動できます。サンプルの末尾にある「請求項９」の「９」を削除し、「請求項」の直後で入力候補を表示すると、前にある請求項を選べます。
+コマンドパレットで **Heme Patent: 日本の請求項のサンプルを開く** を選ぶと、未保存のコピーで練習できます。日本語の草稿には `.jppat` を使用します。新規ファイルや `.txt` では **Ctrl+K**、**M** の順に押して **Japanese Patent Claims** を選びます。請求項番号にカーソルを置くと、F12 で見出しに移動し、Shift+F12 で引用箇所を一覧表示できます。
+
+To try the development extension without installing it, build the server and copy the samples into the extension directory with the script below.
+
+```sh
+scripts/build.sh
+code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.uspat examples/dew.jppat
+```
 
 ## What the server recognizes
 
@@ -65,7 +72,7 @@ Overlapping intervals trigger a duplicate warning only when a printed endpoint r
 
 The server accepts Heme's incremental changes and rebuilds the affected draft's index on each committed edit. A range occupies one index entry. Documents above 4,096 headings or 16,384 citation entries get an informational message and no partial index. Heme limits LSP payloads to 16 MiB.
 
-The VS Code client activates on either draft language and sends only local files matching the corresponding language ID and suffix. It starts a fixed extension-local executable in its own binary directory and accepts no workspace command or download URL. The server declares only `.Stdio` and uses the editor's text. Analysis works offline after installation. This describes this extension's behavior, independently of other editor features or extensions.
+The VS Code client activates on a draft language or example command. Only `file` and `untitled` documents in the two patent languages are sent to the server. The client starts a fixed extension-local executable in its own binary directory and accepts no workspace command or download URL. The server declares only `.Stdio` and uses the editor's text. Analysis works offline after installation. This describes this extension's behavior, independently of other editor features or extensions.
 
 ## Verify a clean checkout
 
@@ -82,9 +89,11 @@ scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged
 ```
 
-The seed sweep runs just the randomized tests. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. On headless Linux, install Xvfb and xauth. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
+The seed sweep runs just the randomized tests. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. Install Xvfb and xauth for the isolated editor tests. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
 
-Both editor tests use disposable profiles and open synthetic files in Restricted Mode. The first links the built source extension into an empty extension directory and opens the US draft first. The second uses the VS Code CLI to install the VSIX into a fresh profile and opens the Japanese draft first. The tests check automatic activation, the server's executable and working directory, the outline and navigation, and live repairs to both drafts. A separate development extension containing only metadata hosts the tests.
+Both editor tests use disposable profiles and synthetic files in Restricted Mode. The first links the built source extension and starts with the US language. The second installs the VSIX with the VS Code CLI and starts with Japanese. Each tests two cold starts, one by filename and one by example command. A separate development extension containing only metadata hosts the tests. They check scoped defaults, activation, navigation, edits, undo, mode changes and unchanged files and settings. They also verify the child executable and working directory before stopping that test server and checking recovery.
+
+[VS Code caches the Outline by model version and provider identity](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts#L414-L425). A direct language change can leave the version untouched. The [client](editors/vscode/extension.cjs) registers separate symbol providers for US and Japanese with a single language server. This keeps the Outline in sync when switching languages without editing the draft.
 
 For a different LSP client, use `scripts/fetch.sh` followed by `blood build --frozen --release -o heme-patent-lsp`. Start that executable over stdio with one of the language IDs above. The Heme API is experimental. The [manifest](package.blood) and [lock](package.lock) pin an exact public Git revision.
 

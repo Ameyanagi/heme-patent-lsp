@@ -19,10 +19,12 @@ async function waitFor(check, message) {
 const samples = [
   {
     ext: 'uspat', id: 'heme-patent-us', name: 'Claim 1', preview: 'sloped plate',
+    command: 'heme-patent.openUSExample', title: 'Open US Example',
     first: 'of claim 1', missing: '9', range: '1–3', repair: '2', second: 'Claim 2', last: '5'
   },
   {
     ext: 'jppat', id: 'heme-patent-jp', name: '請求項１', preview: '傾斜板',
+    command: 'heme-patent.openJPExample', title: 'Open Japanese Example',
     first: '請求項１に記載', missing: '９', range: '１～３', repair: '２', second: '請求項２', last: '５'
   }
 ]
@@ -227,19 +229,140 @@ async function exerciseWrappedLinks(doc, sample, edit) {
   assert.ok(choices.items.some(i => i.label === sample.second && i.insertText === sample.repair))
 }
 
-function checkServer(extension) {
+function serverPids(extension) {
   const app = fs.realpathSync(extension.extensionPath)
   assert.equal(app, fs.realpathSync(process.env.PATENT_TEST_EXTENSION))
   const binary = path.join(app, 'bin', 'heme-patent-lsp')
   // Inspect only this Linux test host's own children. No workspace command,
   // PATH lookup or mock client can pass in place of the bundled executable.
   const children = fs.readFileSync(`/proc/${process.pid}/task/${process.pid}/children`, 'utf8').trim().split(/\s+/)
-  assert.ok(children.some(pid => {
+  return children.filter(pid => {
     try {
       return fs.readlinkSync(`/proc/${pid}/exe`) === binary &&
         fs.readlinkSync(`/proc/${pid}/cwd`) === path.dirname(binary)
     } catch { return false }
-  }), 'Expected the extension-local server and working directory')
+  }).map(Number)
+}
+
+function checkServer(extension) {
+  const pids = serverPids(extension)
+  assert.equal(pids.length, 1, 'Expected one child with the extension-local executable and working directory')
+  return pids[0]
+}
+
+async function restartServer(extension) {
+  // Only the disposable profile's verified direct child can be stopped here.
+  const original = checkServer(extension)
+  process.kill(original, 'SIGTERM')
+  await waitFor(() => {
+    const pids = serverPids(extension)
+    return pids.length === 1 && pids[0] !== original
+  }, 'The language client should replace its stopped child exactly once')
+}
+
+function checkDefaults(doc) {
+  const editor = vscode.workspace.getConfiguration('editor', doc)
+  const japanese = doc.languageId === 'heme-patent-jp'
+  const wrap = doc.languageId === 'plaintext' ? 'off' : 'on'
+  assert.equal(editor.get('wordWrap'), wrap, doc.languageId)
+  if (wrap === 'on') assert.equal(editor.inspect('wordWrap').defaultLanguageValue, 'on')
+  assert.equal(editor.get('unicodeHighlight.nonBasicASCII'), japanese ? false : 'inUntrustedWorkspace')
+  // VS Code has its own relaxed defaults for plain text.
+  if (doc.languageId !== 'plaintext') {
+    assert.equal(editor.get('unicodeHighlight.invisibleCharacters'), true)
+    assert.equal(editor.get('unicodeHighlight.ambiguousCharacters'), true)
+  }
+  assert.equal(editor.get('unicodeHighlight.allowedLocales').ja, japanese ? true : undefined)
+  const allowed = editor.get('unicodeHighlight.allowedCharacters')
+  assert.equal(allowed['\u3000'], japanese ? true : undefined)
+  for (const char of ['\u202e', '\u2066', '\u200b']) assert.notEqual(allowed[char], true)
+}
+
+function checkCommands(extension) {
+  const { activationEvents, contributes } = extension.packageJSON
+  const events = samples.flatMap(s => [`onLanguage:${s.id}`, `onCommand:${s.command}`])
+  assert.deepEqual([...activationEvents].sort(), events.sort())
+  const japanese = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.ja.json'), 'utf8'))
+  for (const sample of samples) {
+    const item = contributes.commands.find(item => item.command === sample.command)
+    assert.equal(item.category, 'Heme Patent')
+    assert.equal(item.title.original ?? item.title, sample.title)
+    const title = manifest.contributes.commands.find(c => c.command === sample.command).title
+    assert.match(japanese[title.slice(1, -1)], /開く/)
+  }
+}
+
+async function switchModes(doc) {
+  const original = doc.getText()
+  for (const sample of samples) {
+    doc = await vscode.languages.setTextDocumentLanguage(doc, sample.id)
+    const editor = await vscode.window.showTextDocument(doc, { preview: false })
+    assert.equal(doc.languageId, sample.id)
+    await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing,
+      'Switching languages should replace the original diagnostics')
+    const symbols = await run('DocumentSymbol', doc.uri)
+    assert.deepEqual(symbols?.map(s => s.name), [sample.name, sample.second], `Missing Outline after switching ${doc.uri}`)
+    checkDefaults(doc)
+    // The ordinary same-mode edit must update the preview once. Populate
+    // the cache again after undo, then switch modes without any more edits.
+    const end = doc.lineAt(symbols[0].selectionRange.start.line).range.end
+    const suffix = sample.ext === 'uspat' ? ' Added text.' : '追記。'
+    assert.ok(await editor.edit(builder => builder.insert(end, suffix)))
+    const changed = await run('DocumentSymbol', doc.uri)
+    assert.equal(changed.length, 2)
+    assert.equal(changed[0].detail, symbols[0].detail + suffix)
+    await vscode.commands.executeCommand('undo')
+    assert.equal(doc.getText(), original)
+    const restored = await run('DocumentSymbol', doc.uri)
+    assert.equal(restored.length, 2)
+    assert.equal(restored[0].detail, symbols[0].detail)
+  }
+  doc = await vscode.languages.setTextDocumentLanguage(doc, 'plaintext')
+  await waitFor(() => diagnostics(doc).length === 0, 'Switching to plain text should clear diagnostics')
+  assert.equal((await run('DocumentSymbol', doc.uri))?.length ?? 0, 0)
+  assert.equal(doc.getText(), original)
+  checkDefaults(doc)
+}
+
+async function checkScheme() {
+  const scheme = 'heme-patent-test'
+  const provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+    provideTextDocumentContent: () => '1. A lamp.\n2. A lamp of claim 9.'
+  })
+  try {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(`${scheme}:/lamp.uspat`))
+    assert.equal(doc.languageId, 'heme-patent-us')
+    await vscode.window.showTextDocument(doc)
+    assert.equal((await run('DocumentSymbol', doc.uri))?.length ?? 0, 0)
+    assert.equal(diagnostics(doc).length, 0)
+  } finally {
+    provider.dispose()
+  }
+}
+
+async function openExamples(extension, folder) {
+  const uris = new Set()
+  for (const sample of [...samples, samples[0]]) {
+    const original = fs.readFileSync(path.join(folder, `dew.${sample.ext}`), 'utf8')
+    await vscode.commands.executeCommand(sample.command)
+    const editor = vscode.window.activeTextEditor
+    const doc = editor.document
+    assert.ok(extension.isActive && doc.isUntitled && doc.isDirty)
+    assert.equal(doc.languageId, sample.id)
+    assert.equal(doc.getText(), original)
+    assert.equal(uris.has(doc.uri.toString()), false, 'Every command opens a fresh copy')
+    uris.add(doc.uri.toString())
+    checkDefaults(doc)
+    await waitFor(() => diagnostics(doc).length === 1, 'Expected an unsaved sample warning')
+    assert.equal((await run('DocumentSymbol', doc.uri)).length, 5)
+    const warning = diagnostics(doc)[0]
+    assert.equal(doc.getText(warning.range), sample.missing)
+    assert.ok(await editor.edit(builder => builder.replace(warning.range, sample.repair)))
+    await waitFor(() => diagnostics(doc).length === 0, 'The sample repair should clear diagnostics')
+    await vscode.commands.executeCommand('undo')
+    await waitFor(() => diagnostics(doc).length === 1 && doc.getText() === original,
+      'Undo should restore both the exact original text and its warning')
+  }
 }
 
 exports.run = async () => {
@@ -248,15 +371,28 @@ exports.run = async () => {
   assert.equal(vscode.workspace.isTrusted, false, 'Expected a workspace in Restricted Mode')
   const extension = vscode.extensions.getExtension(`${manifest.publisher}.${manifest.name}`)
   assert.ok(extension)
-  assert.deepEqual(extension.packageJSON.activationEvents, samples.map(s => `onLanguage:${s.id}`))
   assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
   assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
   const other = await vscode.workspace.openTextDocument(path.join(folder, 'other.txt'))
   await vscode.window.showTextDocument(other)
+  const scratch = await vscode.workspace.openTextDocument({ language: 'plaintext', content: other.getText() })
+  await vscode.window.showTextDocument(scratch, { preview: false })
+  assert.equal(other.languageId, 'plaintext')
+  checkDefaults(other)
+  assert.equal((await run('DocumentSymbol', other.uri))?.length ?? 0, 0)
+  assert.equal(diagnostics(other).length, 0)
   assert.equal(extension.isActive, false, 'Plain text must not start the extension')
 
   // Exercise each activation event first in one of the isolated profiles.
   if (process.env.PATENT_TEST_FIRST === 'jppat') samples.reverse()
+  if (process.env.PATENT_TEST_START === 'command') {
+    await openExamples(extension, folder)
+    checkCommands(extension)
+    checkServer(extension)
+    assert.equal(vscode.workspace.isTrusted, false)
+    console.log('Heme Patent passed cold commands, unsaved examples, scoped defaults and undo')
+    return
+  }
   const docs = []
   for (const sample of samples) {
     const file = path.join(folder, `dew.${sample.ext}`)
@@ -268,13 +404,17 @@ exports.run = async () => {
     docs.push(doc)
   }
   checkServer(extension)
-  const reassigned = await vscode.languages.setTextDocumentLanguage(other, samples[0].id)
-  assert.equal((await run('DocumentSymbol', reassigned.uri))?.length ?? 0, 0)
+  await switchModes(other)
+  await restartServer(extension)
+  await switchModes(scratch)
+  checkServer(extension)
+  await checkScheme()
+  checkCommands(extension)
   for (const [i, sample] of samples.entries()) {
+    checkDefaults(docs[i])
     await exercise(sample, docs[i])
     assert.equal(codeOf(diagnostics(docs[1 - i])[0]), 'missing-claim')
   }
   assert.equal(vscode.workspace.isTrusted, false)
-  assert.equal(diagnostics(reassigned).length, 0)
-  console.log('Heme Patent passed Restricted Mode activation, fixed server path, US and JP navigation, completion and edits')
+  console.log('Heme Patent passed Restricted Mode, server restart, language switching, navigation, completion and edits')
 }

@@ -6,14 +6,22 @@ trap 'rm -rf "$profile"' EXIT
 export PATENT_TEST_SAMPLES="$profile/samples"
 mkdir -p "$PATENT_TEST_SAMPLES/.vscode" "$profile/data/User" "$profile/driver" "$profile/extensions"
 cp examples/dew.uspat examples/dew.jppat "$PATENT_TEST_SAMPLES/"
-echo '1. This is outside the draft suffixes, even when assigned a draft language.' > "$PATENT_TEST_SAMPLES/other.txt"
-cat > "$PATENT_TEST_SAMPLES/.vscode/settings.json" <<'JSON'
+cat > "$profile/other.txt" <<'TEXT'
+1. A lamp.
+2. A lamp of claim 9.
+【請求項１】灯。
+【請求項２】請求項９に記載の灯。
+TEXT
+cp "$profile/other.txt" "$PATENT_TEST_SAMPLES/"
+cat > "$profile/workspace-settings.json" <<'JSON'
 {
   "heme-patent.serverPath": "/no-such-server",
   "heme-patent.command": "/no-such-command"
 }
 JSON
-cat > "$profile/data/User/settings.json" <<'JSON'
+cp "$profile/workspace-settings.json" "$PATENT_TEST_SAMPLES/.vscode/settings.json"
+# Leave editor, language and Unicode settings at their product defaults.
+cat > "$profile/user-settings.json" <<'JSON'
 {
   "chat.disableAIFeatures": true,
   "telemetry.telemetryLevel": "off",
@@ -24,6 +32,7 @@ cat > "$profile/data/User/settings.json" <<'JSON'
   "workbench.startupEditor": "none"
 }
 JSON
+cp "$profile/user-settings.json" "$profile/data/User/settings.json"
 export MESA_SHADER_CACHE_DISABLE=true
 export XDG_CACHE_HOME="$profile/cache"
 export XDG_STATE_HOME="$profile/state"
@@ -40,7 +49,7 @@ if [[ "$editor" == */bin/code && -x "${editor%/bin/code}/code" ]]; then
 fi
 cli=$editor
 if [[ -x "$(dirname "$editor")/bin/code" ]]; then cli="$(dirname "$editor")/bin/code"; fi
-profile_args=(--user-data-dir="$profile/data" --extensions-dir="$profile/extensions" --disable-telemetry)
+profile_args=(--extensions-dir="$profile/extensions" --disable-telemetry)
 # A development extension can bypass Restricted Mode. The test driver has
 # only metadata; the actual client is a regular extension in a fresh profile.
 cat > "$profile/driver/package.json" <<'JSON'
@@ -53,7 +62,8 @@ cat > "$profile/driver/package.json" <<'JSON'
 JSON
 id=$(node -p "const pkg = require('./editors/vscode/package.json'); pkg.publisher + '.' + pkg.name")
 if [[ "${1:-}" == --packaged ]]; then
-  timeout 60s "${VSCODE_CLI:-$cli}" "${profile_args[@]}" --install-extension "$PWD/dist/heme-patent-linux-x64.vsix" </dev/null
+  timeout 60s "${VSCODE_CLI:-$cli}" "${profile_args[@]}" --user-data-dir="$profile/data" \
+    --install-extension "$PWD/dist/heme-patent-linux-x64.vsix" </dev/null
   installed=("$profile/extensions/$id"-*)
   test "${#installed[@]}" -eq 1
   export PATENT_TEST_EXTENSION="${installed[0]}"
@@ -66,16 +76,26 @@ else
   export PATENT_TEST_FIRST=uspat
 fi
 test -x "$PATENT_TEST_EXTENSION/bin/heme-patent-lsp"
-display=()
-if [[ -z "${DISPLAY:-}" ]]; then
-  display=(xvfb-run -a)
-fi
-timeout 90s "${display[@]}" "$editor" "${profile_args[@]}" --disable-gpu \
-  --skip-welcome --skip-release-notes \
-  --extensionDevelopmentPath="$profile/driver" \
-  --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-  "$PATENT_TEST_SAMPLES" </dev/null 2>&1 | tee "$profile/run.log"
-grep -Fq 'Heme Patent passed' "$profile/run.log" || {
-  echo "VS Code exited without the patent test result. Check VSCODE_BIN ($editor)." >&2
-  exit 1
+run_profile() {
+  local start=$1 data="$profile/$1"
+  mkdir -p "$data/User"
+  cp "$profile/user-settings.json" "$data/User/settings.json"
+  PATENT_TEST_START=$start timeout 90s xvfb-run -a "$editor" "${profile_args[@]}" \
+    --user-data-dir="$data" --disable-gpu --skip-welcome --skip-release-notes \
+    --extensionDevelopmentPath="$profile/driver" \
+    --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
+    "$PATENT_TEST_SAMPLES" </dev/null 2>&1 | tee "$data/run.log"
+  grep -Fq 'Heme Patent passed' "$data/run.log" || {
+    echo "VS Code exited without the patent test result. Check VSCODE_BIN ($editor)." >&2
+    exit 1
+  }
+  cmp "$data/User/settings.json" "$profile/user-settings.json"
+  cmp "$PATENT_TEST_SAMPLES/.vscode/settings.json" "$profile/workspace-settings.json"
+  cmp "$PATENT_TEST_SAMPLES/other.txt" "$profile/other.txt"
+  cmp "$PATENT_TEST_SAMPLES/dew.uspat" examples/dew.uspat
+  cmp "$PATENT_TEST_SAMPLES/dew.jppat" examples/dew.jppat
 }
+
+# Both the filename and example command should work from a cold start.
+run_profile language
+run_profile command

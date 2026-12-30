@@ -1,7 +1,18 @@
 # Heme Patent Claims
 
-Open a local US draft in a file ending in `.uspat`, or a Japanese draft in
-`.jppat`. Each document has a separate index. In the Outline, choose a claim
+Press **Ctrl+Shift+P** and choose **Heme Patent: Open US Example** or
+**Heme Patent: Open Japanese Example**. Each command opens a new unsaved copy.
+The last claim contains a deliberate broken reference. Edit it and use
+**Ctrl+Z** to undo the repair.
+
+Use `.uspat` for a local US draft or `.jppat` for Japanese. In a new editor
+or a local `.txt` file, press **Ctrl+K**, **M** and choose **US Patent Claims**
+or **Japanese Patent Claims**. Plain text remains inactive by default.
+
+日本語のサンプルは、コマンドパレットで
+**Heme Patent: 日本の請求項のサンプルを開く** を選択すると開けます。
+
+Each draft has a separate index. In the Outline, choose a claim
 number to jump to its heading. Hover over a number for a preview. Use **Go to
 Definition** and **Find All References** to follow it in either direction.
 
@@ -16,6 +27,11 @@ Definition** and **Find All References** to follow it in either direction.
 ```
 
 Use **Trigger Suggest** after `claim ` or `請求項` for earlier numbers.
+Hover over **Language Status** next to the language name to see whether local
+checks are starting, active or stopped. Both language modes wrap text. In
+Restricted Mode, the Japanese defaults allow the ideographic space and retain
+warnings for other invisible characters and bidirectional controls.
+
 The extension starts its bundled Linux x64 server over standard I/O. It takes
 no server command from the workspace. The server has no file or network access.
 

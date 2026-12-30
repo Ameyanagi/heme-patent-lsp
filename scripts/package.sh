@@ -30,5 +30,11 @@ archive="$PWD/dist/heme-patent-linux-x64.vsix"
 )
 unzip -p "$archive" extension/bin/heme-patent-lsp | cmp - editors/vscode/bin/heme-patent-lsp
 unzip -p "$archive" extension/extension.cjs | cmp - editors/vscode/extension.cjs
+for sample in examples/dew.uspat examples/dew.jppat; do
+  unzip -p "$archive" "extension/$sample" | cmp - "$sample"
+done
+for translation in package.nls.json package.nls.ja.json; do
+  unzip -p "$archive" "extension/$translation" | cmp - "editors/vscode/$translation"
+done
 unzip -p "$archive" extension/node_modules/vscode-languageclient/package.json >/dev/null
 unzip -p "$archive" extension/LICENSE.txt | grep -F "MIT OR Apache-2.0" >/dev/null

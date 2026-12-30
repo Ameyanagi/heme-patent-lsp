@@ -7,12 +7,20 @@
   "private": true,
   "license": "(MIT OR Apache-2.0)",
   "repository": { "type": "git", "url": "https://github.com/Ameyanagi/heme-patent-lsp.git" },
-  "files": ["LICENSE.txt", "extension.cjs", "language-configuration.json", "bin/heme-patent-lsp", "node_modules/**"],
+  "files": [
+    "LICENSE.txt", "extension.cjs", "language-configuration.json", "bin/heme-patent-lsp",
+    "package.nls.json", "package.nls.ja.json", "examples/dew.uspat", "examples/dew.jppat", "node_modules/**"
+  ],
   "engines": {
     "vscode": "^1.91.0"
   },
   "main": "./extension.cjs",
-  "activationEvents": ["onLanguage:heme-patent-us", "onLanguage:heme-patent-jp"],
+  "activationEvents": [
+    "onLanguage:heme-patent-us",
+    "onLanguage:heme-patent-jp",
+    "onCommand:heme-patent.openUSExample",
+    "onCommand:heme-patent.openJPExample"
+  ],
   "capabilities": {
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
@@ -20,6 +28,29 @@
     }
   },
   "contributes": {
+    "commands": [
+      {
+        "command": "heme-patent.openUSExample",
+        "category": "Heme Patent",
+        "title": "%command.openUSExample%"
+      },
+      {
+        "command": "heme-patent.openJPExample",
+        "category": "Heme Patent",
+        "title": "%command.openJPExample%"
+      }
+    ],
+    "configurationDefaults": {
+      "[heme-patent-us]": {
+        "editor.wordWrap": "on"
+      },
+      "[heme-patent-jp]": {
+        "editor.wordWrap": "on",
+        "editor.unicodeHighlight.nonBasicASCII": false,
+        "editor.unicodeHighlight.allowedLocales": { "ja": true },
+        "editor.unicodeHighlight.allowedCharacters": { "\u3000": true }
+      }
+    },
     "languages": [
       {
         "id": "heme-patent-us",
