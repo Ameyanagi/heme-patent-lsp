@@ -2,8 +2,11 @@
 
 Press **Ctrl+Shift+P** and choose **Heme Patent: Open US Example** or
 **Heme Patent: Open Japanese Example**. Each command opens a new unsaved copy.
-The last claim contains a deliberate broken reference. Edit it and use
-**Ctrl+Z** to undo the repair.
+The last claim contains a deliberate broken reference. Place the caret on
+the underlined `9` or `９`, press **Ctrl+.** for **Quick Fix**, and read the
+excerpts. For this exercise, choose **Change reference to Claim 2** or
+**引用を請求項２に変更**. Follow the new reference with F12. Press **Ctrl+Z**
+once to restore the original text and warning.
 
 Use `.uspat` for a local US draft or `.jppat` for Japanese. In a new editor
 or a local `.txt` file, press **Ctrl+K**, **M** and choose **US Patent Claims**
@@ -11,6 +14,9 @@ or **Japanese Patent Claims**. Plain text remains inactive by default.
 
 日本語のサンプルは、コマンドパレットで
 **Heme Patent: 日本の請求項のサンプルを開く** を選択すると開けます。
+最後の「請求項９」の「９」にカーソルを置き、**Ctrl+.** を押します。
+抜粋を確認し、練習として **引用を請求項２に変更** を選ぶと、番号だけが変わります。
+**Ctrl+Z** を１回押すと、元の文章と警告が戻ります。
 
 Each draft has a separate index. In the Outline, choose a claim
 number to jump to its heading. Hover over a number for a preview. Use **Go to
@@ -25,6 +31,11 @@ Definition** and **Find All References** to follow it in either direction.
 【請求項１】取り外し可能な受け皿を備える集露器。
 【請求項２】前記受け皿が２本の案内レールを有する、請求項１に記載の集露器。
 ```
+
+Quick Fixes cover single missing numbers and preserve digit width. They show
+up to four structurally eligible earlier headings in document order. You
+decide which reference is appropriate. Ranges, groups, status labels and
+ambiguous references can suppress these choices.
 
 Use **Trigger Suggest** after `claim ` or `請求項` for earlier numbers.
 Hover over **Language Status** next to the language name to see whether local

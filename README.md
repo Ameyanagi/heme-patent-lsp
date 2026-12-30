@@ -30,9 +30,12 @@ Both examples are synthetic. Each contains one deliberate broken link in its las
 
 1. Open **Outline** and select the second claim. **Find All References** (Shift+F12) includes the range in claim 4, even though 2 appears only implicitly in `1–3`.
 2. Hover over the printed number in a reference to see the heading's line number, first nonempty body line and count of direct references. **Go to Definition** (F12) opens the heading. A duplicate number lists all matching headings. Keyboard navigation works on the number or immediately after its last digit.
-3. Delete the last reference's `9` or `９`. Run **Trigger Suggest** (Ctrl+Space) just after `claim ` or `請求項` and choose the second claim. Completion replaces the digits and leaves the surrounding text alone. The warning clears as you edit.
+3. Place the caret on the underlined `9` or `９` in the last claim and press **Ctrl+.** for **Quick Fix**. Review the excerpts and choose **Change reference to Claim 2** or **引用を請求項２に変更**. Only the reference number changes, the warning clears and F12 now leads to the second heading.
+4. Press **Ctrl+Z** once to restore the original number and warning. To try completion, delete that number, press **Ctrl+Space** just after `claim ` or `請求項` and choose the second claim.
 
 コマンドパレットで **Heme Patent: 日本の請求項のサンプルを開く** を選ぶと、未保存のコピーで練習できます。日本語の草稿には `.jppat` を使用します。新規ファイルや `.txt` では **Ctrl+K**、**M** の順に押して **Japanese Patent Claims** を選びます。請求項番号にカーソルを置くと、F12 で見出しに移動し、Shift+F12 で引用箇所を一覧表示できます。
+
+サンプルの最後にある「請求項９」の「９」にカーソルを置き、**Ctrl+.** を押します。各候補の抜粋を確認し、練習として **引用を請求項２に変更** を選びます。「９」だけが「２」に変わり、警告が消えます。**Ctrl+Z** を１回押すと、元の文章と警告が戻ります。候補は文書順で最大４件表示され、引用先の妥当性を判断するものではありません。
 
 To try the development extension without installing it, build the server and copy the samples into the extension directory with the script below.
 
@@ -70,6 +73,10 @@ The source formats are informed by the examples in [USPTO MPEP §608.01(n)](http
 
 The server reports at most one warning per citation entry and shows the first 100 warnings. Larger results carry a summary. Hover omits a missing-claim message already shown by a warning at the same position. If a range warning names a different missing number, hover still describes the selected endpoint.
 
+**Quick Fix** works on a visible `missing-claim` warning for a single explicit reference. Select exactly its digits or place the caret on or just after them. You choose among up to four earlier headings in document order. The last choice shows the number of additional eligible headings omitted. No choice is preferred. One edit preserves the original ASCII or full-width digits and leaves headings untouched.
+
+The choices use a narrower grammar than navigation. Ranges, lists, duplicate headings, status markers, wrapped or partially deleted references, mixed-width digits and leading zeroes can suppress them. A target must have an excerpt, come earlier in the document, have a lower number, and have either no apparent dependencies or a single resolved chain of earlier references. This structural check cannot determine which claim you intended. Completion remains available for a wider range of drafts.
+
 Overlapping intervals trigger a duplicate warning only when a printed endpoint repeats. Gaps alone, implied relationships such as “any preceding claim,” legal dependency rules, amendment status and cross-file links are outside the checks. Use one claim set per document. There is no PDF, DOCX or XML importer.
 
 For local edits, the server uses Heme's changed lines to rescan from the preceding heading through the next unchanged heading. It shifts later positions and rechecks diagnostics across the draft, so adding a heading can clear warnings elsewhere. A changed section label, an ambiguous boundary or a lost heading at the end of that scan triggers a full rebuild.
@@ -97,11 +104,13 @@ The seed sweep runs the randomized tests, including comparisons with a fresh par
 
 To compare update costs, run `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. The [paired Blood benchmarks](src/benchmark_tests.blood) alternate a reference edit and undo in 32- and 512-claim drafts. The `lines` pairs insert and remove a continuation in 512-claim drafts. The `full` and `edit` paths both compute diagnostics. The timings exclude snapshot creation and editor communication.
 
-Both editor tests use disposable profiles and synthetic files in Restricted Mode. The first links the built source extension and starts with the US language. The second installs the VSIX with the VS Code CLI and starts with Japanese. Each tests two cold starts, one by filename and one by example command. A separate development extension containing only metadata hosts the tests. They check scoped defaults, activation, navigation, edits, undo, mode changes and unchanged files and settings. They also verify the child executable and working directory before stopping that test server and checking recovery.
+Both editor tests use disposable profiles and synthetic files in Restricted Mode. The first links the built source extension and starts with the US language. The second installs the VSIX with the VS Code CLI and starts with Japanese. Each tests two cold starts, one by filename and one by example command. A separate development extension containing only metadata hosts the tests. They apply the second Quick Fix on files and unsaved samples, follow the updated links and undo once. They also check scoped defaults, activation, mode changes, unchanged files and settings, the child executable, its working directory and recovery after stopping the test server.
 
 [VS Code caches the Outline by model version and provider identity](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts#L414-L425). A direct language change can leave the version untouched. The [client](editors/vscode/extension.cjs) registers separate symbol providers for US and Japanese with a single language server. This keeps the Outline in sync when switching languages without editing the draft.
 
 For a different LSP client, use `scripts/fetch.sh` followed by `blood build --frozen --release -o heme-patent-lsp`. Start that executable over stdio with one of the language IDs above. The Heme API is experimental. The [manifest](package.blood) and [lock](package.lock) pin an exact public Git revision.
+
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/04f3dde9ab2211e85d084fc84b0371df59845585/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## License
 

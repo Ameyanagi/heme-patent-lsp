@@ -29,6 +29,62 @@ const samples = [
   }
 ]
 
+async function fixes(doc, selection, kind = 'quickfix') {
+  const actions = await run('CodeAction', doc.uri, selection, kind)
+  return (actions ?? []).filter(action => /^(Change reference to Claim |引用を請求項)/.test(action.title))
+}
+
+async function exerciseQuickFix(sample, doc, warning, outline) {
+  const before = doc.getText()
+  const dirty = doc.isDirty
+  const { range } = warning
+  const us = sample.ext === 'uspat'
+  const numbers = us ? ['1', '2', '3'] : ['１', '２', '３']
+  // executeCodeActionProvider omits linked diagnostics. The Blood client
+  // separately verifies the complete diagnostic and document version.
+  assert.deepEqual(await fixes(doc, range, 'refactor'), [])
+  assert.deepEqual(await fixes(doc, outline[4].range), [])
+  let selected
+  for (const selection of [range, new vscode.Range(range.start, range.start), new vscode.Range(range.end, range.end)]) {
+    const actions = await fixes(doc, selection)
+    assert.equal(actions.length, 3, `Expected 3 choices for ${sample.id} at ${selection.start.character}`)
+    for (const [i, action] of actions.entries()) {
+      assert.equal(action.kind?.value, 'quickfix')
+      assert.ok(!action.isPreferred && !action.disabled && !action.command)
+      assert.equal(action.edit.size, 1)
+      const edits = action.edit.get(doc.uri)
+      assert.equal(edits.length, 1)
+      assert.ok(edits[0].range.isEqual(range))
+      assert.equal(edits[0].newText, numbers[i])
+      if (edits[0].newText === sample.repair) {
+        assert.ok(action.title.includes(sample.second))
+        assert.ok(action.title.includes(us ? 'The dew collector' : '前記傾斜板'))
+        selected = action
+      }
+    }
+    assert.equal(doc.getText(), before)
+  }
+  assert.ok(selected)
+  const fixed = before.slice(0, doc.offsetAt(range.start)) + sample.repair + before.slice(doc.offsetAt(range.end))
+  assert.ok(await vscode.workspace.applyEdit(selected.edit))
+  assert.equal(doc.getText(), fixed)
+  await waitFor(() => diagnostics(doc).length === 0, 'The selected fix should clear the warning')
+  assert.deepEqual(await fixes(doc, range), [])
+  const target = outline[1].selectionRange
+  const definitions = await run('Definition', doc.uri, range.start)
+  assert.equal(definitions.length, 1)
+  assert.ok(definitions[0].range.isEqual(target) && definitions[0].uri.toString() === doc.uri.toString())
+  const uses = await run('Reference', doc.uri, target.start)
+  assert.ok(uses.some(loc => loc.range.isEqual(range) && loc.uri.toString() === doc.uri.toString()))
+  assert.ok(uses.some(loc => doc.getText(loc.range) === sample.range))
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), before)
+  assert.equal(doc.isDirty, dirty)
+  await waitFor(() => diagnostics(doc).length === 1 && diagnostics(doc)[0].range.isEqual(range) &&
+    diagnostics(doc)[0].message === warning.message, 'One Undo should restore the exact warning')
+  assert.equal(codeOf(diagnostics(doc)[0]), 'missing-claim')
+}
+
 async function exercise(sample, doc) {
   const editor = await vscode.window.showTextDocument(doc, { preview: false })
   const uri = doc.uri
@@ -49,6 +105,7 @@ async function exercise(sample, doc) {
   assert.ok(outline[0].detail.includes(sample.preview))
   assert.ok(outline[0].range.end.line > outline[0].range.start.line)
   assert.equal(doc.getText(outline[4].selectionRange), sample.last)
+  await exerciseQuickFix(sample, doc, warning, outline)
   const start = doc.getText().indexOf(sample.first)
   assert.ok(start >= 0)
   const numberAt = sample.first.search(/[1１]/)
@@ -85,6 +142,7 @@ async function exercise(sample, doc) {
   await edit(outline[4].selectionRange, sample.repair)
   await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'duplicate-claim'), 'Expected a duplicate heading warning')
   const duplicate = diagnostics(doc).find(d => codeOf(d) === 'duplicate-claim')
+  assert.deepEqual(await fixes(doc, duplicate.range), [])
   assert.equal(duplicate.relatedInformation?.length, 1)
   const original = duplicate.relatedInformation[0]
   assert.equal(original.location.uri.toString(), uri.toString())
@@ -149,6 +207,7 @@ async function exerciseRangeRepair(doc, sample, edit) {
   await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === prefix + sample.missing,
     'Expected the full interval for the first missing interior number')
   const interval = diagnostics(doc)[0].range
+  assert.deepEqual(await fixes(doc, interval), [])
   const endpoint = interval.end.translate(0, -1)
   const outline = await run('DocumentSymbol', doc.uri)
   assert.equal(outline.length, us ? 4 : 7)
@@ -355,14 +414,11 @@ async function openExamples(extension, folder) {
     uris.add(doc.uri.toString())
     checkDefaults(doc)
     await waitFor(() => diagnostics(doc).length === 1, 'Expected an unsaved sample warning')
-    assert.equal((await run('DocumentSymbol', doc.uri)).length, 5)
+    const outline = await run('DocumentSymbol', doc.uri)
+    assert.equal(outline.length, 5)
     const warning = diagnostics(doc)[0]
     assert.equal(doc.getText(warning.range), sample.missing)
-    assert.ok(await editor.edit(builder => builder.replace(warning.range, sample.repair)))
-    await waitFor(() => diagnostics(doc).length === 0, 'The sample repair should clear diagnostics')
-    await vscode.commands.executeCommand('undo')
-    await waitFor(() => diagnostics(doc).length === 1 && doc.getText() === original,
-      'Undo should restore both the exact original text and its warning')
+    await exerciseQuickFix(sample, doc, warning, outline)
   }
 }
 
@@ -391,7 +447,7 @@ exports.run = async () => {
     checkCommands(extension)
     checkServer(extension)
     assert.equal(vscode.workspace.isTrusted, false)
-    console.log('Heme Patent passed cold commands, unsaved examples, scoped defaults and undo')
+    console.log('Heme Patent passed cold commands, unsaved examples, scoped defaults, Quick Fixes and undo')
     return
   }
   const docs = []
@@ -417,5 +473,5 @@ exports.run = async () => {
     assert.equal(codeOf(diagnostics(docs[1 - i])[0]), 'missing-claim')
   }
   assert.equal(vscode.workspace.isTrusted, false)
-  console.log('Heme Patent passed Restricted Mode, server restart, language switching, navigation, completion and edits')
+  console.log('Heme Patent passed Restricted Mode, server restart, language switching, navigation, completion, edits and Quick Fixes')
 }

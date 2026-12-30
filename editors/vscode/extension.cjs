@@ -49,6 +49,17 @@ function separateOutlines(client) {
   })
 }
 
+// Every fix applies to this one draft. Discard a late response if the
+// editor changed versions or languages while the client converted its edit.
+async function provideCodeActions(document, range, context, token, next) {
+  const version = document.version
+  const language = document.languageId
+  const actions = await next(document, range, context, token)
+  if (token.isCancellationRequested || document.isClosed || document.version !== version ||
+      document.languageId !== language) return []
+  return actions
+}
+
 // The client library forces notifications on startup failure even with
 // revealOutputChannelOn set to Never. Keep errors in Output and Language Status.
 class DraftClient extends LanguageClient {
@@ -73,7 +84,12 @@ exports.activate = async context => {
   client = new DraftClient(
     'heme-patent', 'Heme Patent Claims',
     { command, transport: TransportKind.stdio, options: { cwd: path.dirname(command) } },
-    { documentSelector, revealOutputChannelOn: RevealOutputChannelOn.Never, initializationFailedHandler: () => false }
+    {
+      documentSelector,
+      middleware: { provideCodeActions },
+      revealOutputChannelOn: RevealOutputChannelOn.Never,
+      initializationFailedHandler: () => false
+    }
   )
   separateOutlines(client)
   context.subscriptions.push(client.onDidChangeState(({ newState }) => showState(status, newState)))

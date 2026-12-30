@@ -70,6 +70,10 @@ priv fn missing_text(style: Style, id: u64, owner: Option<u64>) -> str {
     if style is .Jp { "$nameの見出しがこの草稿に見つかりません。" } else { "$name has no heading in this draft." }
 }
 
+priv fn missing_warning(style: Style, mark: Mark, owner: Option<u64>) -> heme.Diagnostic {
+    issue(mark.range, "missing-claim", missing_text(style, mark.id, owner), .Warning)
+}
+
 priv fn check_link(draft: Draft, ends: Map<u64, u64>, link: Link, mut report: Report) {
     let jp = draft.style is .Jp
     if link.first.id > link.last.id {
@@ -82,9 +86,9 @@ priv fn check_link(draft: Draft, ends: Map<u64, u64>, link: Link, mut report: Re
     if through < link.last.id {
         let missing = through + 1
         let owner: Option<u64> = if draft.ambiguous.contains(link.owner) { .None } else { .Some(link.owner) }
-        let range = mention(link, missing) ?? span(link)
-        if report.warnings.len() < WARNING_LIMIT { report.missing.push(Mark { id: missing, range }) }
-        report.warnings.push(issue(range, "missing-claim", missing_text(draft.style, missing, owner), .Warning))
+        let mark = Mark { id: missing, range: mention(link, missing) ?? span(link) }
+        if report.warnings.len() < WARNING_LIMIT { report.missing.push(mark) }
+        report.warnings.push(missing_warning(draft.style, mark, owner))
         return
     }
     if mention(link, link.owner) is .Some(range) {

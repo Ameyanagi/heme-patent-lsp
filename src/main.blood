@@ -129,6 +129,7 @@ priv fn server() -> heme.Server<Session> {
         document_symbols: .Some(outline)
         completion: .Some(complete)
         completion_triggers: ["項"]
+        code_actions: .Some(quick_fixes)
     }
     heme.Server.new(move Session {}, move handlers)
 }

@@ -1,4 +1,4 @@
-# Editing exercise. Repair the last reference using completion.
+# Try Quick Fix (Ctrl+.) on the final reference, then Undo (Ctrl+Z).
 What is claimed is:
 
 1. A dew collector comprising a sloped plate,
