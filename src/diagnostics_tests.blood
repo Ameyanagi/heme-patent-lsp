@@ -1,7 +1,8 @@
 namespace patentls
 
 priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
-    diagnostics_for(draft, "untitled:claims")
+    let report = diagnostics_for(draft, "untitled:claims")
+    move report.warnings
 }
 
 test "later headings resolve earlier explicit links, numbering gaps alone are quiet" {
@@ -18,7 +19,7 @@ test "one warning per broken range identifies the first absent ID without expand
         assert warning.severity == .Warning
         assert warning.source == .Some("heme-patent")
         assert warning.code == .Some("missing-claim")
-        assert warning.message == "Claim 3 has no heading in this draft."
+        assert warning.message == "Claim 6 refers to Claim 3, which has no heading in this draft."
         assert warning.range.start.line == 2
     }
     assert warnings[0].range == span(draft.links[0])
@@ -44,7 +45,7 @@ test "duplicate headings and references use the same normalized identity" {
     assert warnings[0].message == "請求項１２の見出しは1行目にもあります。"
     assert warnings[0].range.start.line == 1
     assert warnings[1].code == .Some("missing-claim")
-    assert warnings[1].message == "請求項１９の見出しがこの草稿に見つかりません。"
+    assert warnings[1].message == "請求項１３が引用する請求項１９の見出しがこの草稿に見つかりません。"
     assert warnings[1].range == draft.links[1].first.range
     assert draft.ambiguous.contains(12)
 }
@@ -86,7 +87,7 @@ test "first missing number agrees with an independent small exhaustive walk" (se
     if absent == 0 { assert warnings.is_empty() }
     else {
         assert warnings.len() == 1
-        assert warnings[0].message == "Claim $absent has no heading in this draft."
+        assert warnings[0].message == "Claim 100 refers to Claim $absent, which has no heading in this draft."
     }
 }
 
@@ -122,7 +123,7 @@ test "explicit list contexts and unambiguous alternatives still report absent cl
         let draft = us("1. A base.\n2. A handle.\n3. The housing of $phrase")
         let warnings = diagnostics(draft)
         assert warnings.len() == 1
-        assert warnings[0].message == "Claim 9 has no heading in this draft."
+        assert warnings[0].message == "Claim 3 refers to Claim 9, which has no heading in this draft."
     }
 }
 
@@ -141,7 +142,7 @@ test "Unicode hyphens, mathematical minus and tildes form compact ranges" {
         assert draft.links.len() == 1 && draft.links[0].last.id == 3
         let warnings = diagnostics(draft)
         assert warnings.len() == 1
-        assert warnings[0].message == "Claim 2 has no heading in this draft."
+        assert warnings[0].message == "Claim 4 refers to Claim 2, which has no heading in this draft."
         let translated = jp("【請求項１】脚。【請求項３】脚。【請求項４】請求項１${connector}３に記載。")
         assert translated.links.len() == 1 && translated.links[0].last.id == 3
     }
@@ -163,8 +164,8 @@ test "an explicit final conjunction disambiguates a singular US comma list" {
     assert draft.links.len() == 3
     let warnings = diagnostics(draft)
     assert warnings.len() == 2
-    assert warnings[0].message == "Claim 99 has no heading in this draft."
-    assert warnings[1].message == "Claim 100 has no heading in this draft."
+    assert warnings[0].message == "Claim 2 refers to Claim 99, which has no heading in this draft."
+    assert warnings[1].message == "Claim 2 refers to Claim 100, which has no heading in this draft."
     let ordinary = us("1. A kit.\n2. The kit of claim 1, 12 screws or 5 bolts.")
     assert ordinary.links.len() == 1
 }
@@ -177,4 +178,20 @@ test "Japanese ranges accept a terminal まで and another alternative" {
     assert warnings.len() == 1 && warnings[0].message.contains("９")
     let other = jp("【請求項１０】請求項1~9に記載。請求項１−９ および １１。")
     assert other.links.len() == 3 && other.links[0].last.id == 9 && other.links[1].last.id == 9
+}
+
+test "the same absent number points back to each distinct owner but never attributes an ambiguous owner" {
+    let draft = us("1. A tray.\n2. A tray of claim 9.\n3. A lid of claim 9.\n4. A tray of claim 9.\n4. A lid.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 4 && warnings[0].code == .Some("duplicate-claim")
+    assert warnings[1].message.starts_with("Claim 2 refers to Claim 9,")
+    assert warnings[2].message.starts_with("Claim 3 refers to Claim 9,")
+    assert warnings[3].message == "Claim 9 has no heading in this draft."
+    for i in 1..4 {
+        assert warnings[i].range == draft.links[i - 1].first.range
+        assert warnings[i].code == .Some("missing-claim")
+    }
+    let jp_warnings = diagnostics(jp("【請求項１】箱。【請求項２】請求項９の箱。【請求項2】蓋。"))
+    assert jp_warnings.len() == 2
+    assert jp_warnings[1].message == "請求項９の見出しがこの草稿に見つかりません。"
 }

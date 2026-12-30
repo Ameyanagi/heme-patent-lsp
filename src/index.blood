@@ -21,16 +21,13 @@ priv struct Claim {
     preview: str = ""
 }
 
-// Keep only missing messages actually sent, after the diagnostic limit.
-priv struct Notice { range: heme.Range, text: str }
-
 priv struct Draft {
     style: Style
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
     ambiguous: Set<u64> = Set.new<u64>()
     links: Vec<Link> = []
-    reported_missing: Vec<Notice> = []
+    reported_missing: Vec<Mark> = []
     limited: bool = false
 }
 

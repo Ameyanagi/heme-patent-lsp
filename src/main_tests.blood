@@ -164,7 +164,7 @@ test "editing only the words after a number updates endpoint navigation and clea
     assert std.json.Cursor.new(prior[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
     let clause = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":27},"end":{"line":2,"character":29}},"text":"whereby it opens"}]}}"#
     let warnings = published(app.handle(clause)?)?
-    assert warnings.len() == 1 && warnings[0].message.contains("Claim 2 ")
+    assert warnings.len() == 1 && warnings[0].message.contains("Claim 4 refers to Claim 2,")
     assert warnings[0].range.start.character == 20 && warnings[0].range.end.character == 26
     let hovering = app.handle(at_digit)?
     let info = std.json.Cursor.new(hovering[0]).field("result")?
@@ -192,7 +192,7 @@ test "a hover omits only the missing message that is already published at the ca
     let _ = app.handle(CLOSE)?
     // The first absent number is 3. The endpoint 9 deserves its own hover.
     let range = published(app.handle(OPEN.replace("claim 9.", "claim 1-9."))?)?
-    assert range.len() == 1 && range[0].message.contains("Claim 3 ")
+    assert range.len() == 1 && range[0].message.contains("Claim 2 refers to Claim 3,")
     let endpoint = app.handle(HOVER.replace("15", "17"))?
     let description = std.json.Cursor.new(endpoint[0]).field("result")?.field("contents")?.field("value")?.as_str()?
     assert description.contains("Claim 9 ")
@@ -200,7 +200,7 @@ test "a hover omits only the missing message that is already published at the ca
     assert std.json.Cursor.new(resolved[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("A shade.")
     let _ = app.handle(CLOSE)?
     let same = published(app.handle(OPEN.replace("claim 9.", "claim 9-9."))?)?
-    assert same.len() == 1 && same[0].message.contains("Claim 9 ")
+    assert same.len() == 1 && same[0].message.contains("Claim 2 refers to Claim 9,")
     let hidden = app.handle(HOVER.replace("15", "17"))?
     std.json.Cursor.new(hidden[0]).field("result")?.as_null()?
 }

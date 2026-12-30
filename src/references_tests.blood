@@ -66,7 +66,7 @@ test "US claim ranges stay intact before a following clause" {
     }
     let missing = us("1. A lamp.\n10. A lamp of claims 1 to 9 additionally comprising a handle.")
     let warnings = diagnostics(missing)
-    assert warnings.len() == 1 && warnings[0].message.contains("Claim 2 ")
+    assert warnings.len() == 1 && warnings[0].message.contains("Claim 10 refers to Claim 2,")
     assert warnings[0].range == span(missing.links[0])
 }
 

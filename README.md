@@ -60,7 +60,7 @@ The source formats are informed by the examples in [USPTO MPEP §608.01(n)](http
 
 | Code | Meaning |
 | --- | --- |
-| `missing-claim` | The target has no heading here. Ranges report the first absent number. |
+| `missing-claim` | The target has no heading here. The warning names the referring claim when its heading is unique. Ranges report the first absent number. |
 | `duplicate-claim` | A heading number occurred earlier in the draft. The warning links to the first heading in VS Code. |
 | `repeated-reference` | The same printed number occurs in separate entries of one list. |
 | `self-reference` | A claim references its own number, directly or in a range. |

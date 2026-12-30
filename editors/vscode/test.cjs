@@ -37,6 +37,7 @@ async function exercise(sample, doc) {
   assert.equal(warning.source, 'heme-patent')
   assert.equal(warning.severity, vscode.DiagnosticSeverity.Warning)
   assert.equal(codeOf(warning), 'missing-claim')
+  assert.ok(warning.message.includes(sample.ext === 'uspat' ? 'Claim 5 refers to Claim 9' : '請求項５が引用する請求項９'))
   assert.equal(doc.getText(warning.range), sample.missing)
   assert.ok(doc.lineAt(warning.range.start.line).text.slice(0, warning.range.start.character).includes('💧'))
   const missing = await run('Hover', uri, warning.range.start)

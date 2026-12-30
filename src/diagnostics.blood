@@ -51,42 +51,64 @@ priv fn run_ends(draft: Draft) -> Map<u64, u64> {
     result
 }
 
-priv fn check_link(style: Style, ends: Map<u64, u64>, link: Link) -> Option<heme.Diagnostic> {
-    let jp = style is .Jp
+priv const WARNING_LIMIT: u64 = 100
+
+priv struct Report {
+    warnings: Vec<heme.Diagnostic> = []
+    // A warning can cover an entire interval while naming only one missing
+    // claim. Keep its numeric identity independent of the translated message.
+    missing: Vec<Mark> = []
+}
+
+priv fn missing_text(style: Style, id: u64, owner: Option<u64>) -> str {
+    let name = label(style, id)
+    if owner is .Some(source) {
+        let from = label(style, source)
+        return if style is .Jp { "$fromが引用する$nameの見出しがこの草稿に見つかりません。" }
+            else { "$from refers to $name, which has no heading in this draft." }
+    }
+    if style is .Jp { "$nameの見出しがこの草稿に見つかりません。" } else { "$name has no heading in this draft." }
+}
+
+priv fn check_link(draft: Draft, ends: Map<u64, u64>, link: Link, mut report: Report) {
+    let jp = draft.style is .Jp
     if link.first.id > link.last.id {
         let message = if jp { "引用範囲の開始番号が終了番号より大きくなっています。" }
             else { "The first claim number in this range exceeds the last." }
-        return .Some(issue(span(link), "reversed-range", move message, .Warning))
+        report.warnings.push(issue(span(link), "reversed-range", move message, .Warning))
+        return
     }
     let through = ends.lookup(link.first.id) ?? (link.first.id - 1)
     if through < link.last.id {
         let missing = through + 1
-        let name = label(style, missing)
-        let message = if jp { "$nameの見出しがこの草稿に見つかりません。" }
-            else { "$name has no heading in this draft." }
-        return .Some(issue(mention(link, missing) ?? span(link), "missing-claim", move message, .Warning))
+        let owner: Option<u64> = if draft.ambiguous.contains(link.owner) { .None } else { .Some(link.owner) }
+        let range = mention(link, missing) ?? span(link)
+        if report.warnings.len() < WARNING_LIMIT { report.missing.push(Mark { id: missing, range }) }
+        report.warnings.push(issue(range, "missing-claim", missing_text(draft.style, missing, owner), .Warning))
+        return
     }
     if mention(link, link.owner) is .Some(range) {
-        let name = label(style, link.owner)
+        let name = label(draft.style, link.owner)
         let message = if jp { "$nameが自身を引用しています。" } else { "$name refers to itself." }
-        return .Some(issue(range, "self-reference", move message, .Warning))
+        report.warnings.push(issue(range, "self-reference", move message, .Warning))
+        return
     }
     if link.repeated is .Some(mark) {
-        let name = label(style, mark.id)
+        let name = label(draft.style, mark.id)
         let message = if jp { "この列挙で$nameが重複しています。" } else { "$name appears twice in this list." }
-        return .Some(issue(mark.range, "repeated-reference", move message, .Warning))
+        report.warnings.push(issue(mark.range, "repeated-reference", move message, .Warning))
     }
-    .None
 }
 
-priv fn diagnostics_for(draft: Draft, uri: str) -> Vec<heme.Diagnostic> from {} {
+priv fn diagnostics_for(draft: Draft, uri: str) -> Report from {} {
     let jp = draft.style is .Jp
-    let out: Vec<heme.Diagnostic> = []
+    let report = Report {}
     if draft.limited {
         let origin = heme.Position { line: 0, character: 0 }
         let message = if jp { "見出しが4096件または引用が16384件を超えたため、解析を中断しました。" }
             else { "Analysis paused above 4096 headings or 16384 references." }
-        return [issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, .Information)]
+        report.warnings.push(issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, .Information))
+        return report
     }
     for claim in draft.claims {
         let mark = claim.heading
@@ -102,20 +124,20 @@ priv fn diagnostics_for(draft: Draft, uri: str) -> Vec<heme.Diagnostic> from {} 
             location: heme.Location { uri: uri.clone(), range: first.range }
             message: if jp { "最初の見出し" } else { "First heading" }
         })
-        out.push(move warning)
-        if out.len() > 100 { break }
+        report.warnings.push(move warning)
+        if report.warnings.len() > WARNING_LIMIT { break }
     }
     let ends = run_ends(draft)
     for link in draft.links {
-        if out.len() > 100 { break }
-        if check_link(draft.style, ends, link) is .Some(warning) { out.push(move warning) }
+        if report.warnings.len() > WARNING_LIMIT { break }
+        check_link(draft, ends, link, mut report)
     }
-    if out.len() > 100 {
-        let range = out[100].range
-        out.truncate(100)
+    if report.warnings.len() > WARNING_LIMIT {
+        let range = report.warnings[WARNING_LIMIT].range
+        report.warnings.truncate(WARNING_LIMIT)
         let message = if jp { "警告は最初の100件のみ表示しています。" }
             else { "Only the first 100 warnings are shown." }
-        out.push(issue(range, "warning-limit", move message, .Information))
+        report.warnings.push(issue(range, "warning-limit", move message, .Information))
     }
-    out
+    report
 }
