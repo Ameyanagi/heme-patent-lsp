@@ -12,18 +12,23 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
     move report.warnings
 }
 
+priv fn try_reuse(mut session: Session, doc: heme.Document, previous: heme.Document, style: Style, mut client: heme.Client) -> bool {
+    let .Some(index) = session.drafts.index_of_str_opt(doc.uri()) else { return false }
+    let reused = false
+    session.drafts.with_value_mut(index, |mut draft| {
+        reused = draft.style == style && reuse(mut draft, previous, doc)
+        if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
+    })
+    reused
+}
+
 priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
     let style: Style = if doc.language_id() == US_LANGUAGE { .Us }
         else if doc.language_id() == JP_LANGUAGE { .Jp }
         else { client.publish_diagnostics(doc, move []); return }
-    if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
-        let reused = false
-        session.drafts.with_value_mut(index, |mut draft| {
-            reused = draft.style == style && reuse(mut draft, previous, doc)
-            if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
-        })
-        if reused { return }
+    if ctx.previous is .Some(previous) && try_reuse(mut session, doc, previous, style, mut client) {
+        return
     }
     let draft = parse(doc, style)
     client.publish_diagnostics(doc, findings(mut draft, doc))
@@ -74,7 +79,7 @@ priv fn describe(draft: Draft, id: u64) -> str {
     text
 }
 
-priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(mark) = target(draft, pos) else { return .Empty }
     // VS Code also shows diagnostics at this position. A range may warn
@@ -106,16 +111,16 @@ priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, lin
     result
 }
 
-priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, ctx.document, mark.id, true, false))
+    .Value(.Locations(locations(draft, ctx.document, mark.id, true, false)))
 }
 
-priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+priv fn references(mut session: Session, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client) -> heme.Answer<Vec<heme.Location>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, ctx.document, mark.id, include, true))
+    let .Some(mark) = target(draft, params.position) else { return .Empty }
+    .Value(locations(draft, ctx.document, mark.id, params.include_declaration, true))
 }
 
 priv fn server() -> heme.Server<Session> {

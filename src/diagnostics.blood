@@ -30,7 +30,7 @@ priv fn issue(range: heme.Range, code: str, move message: str, severity: heme.Se
     heme.Diagnostic {
         range, severity, message
         source: .Some("heme-patent")
-        code: .Some(code.clone())
+        code: .Some(.Text(code.clone()))
     }
 }
 

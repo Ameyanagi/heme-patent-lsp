@@ -11,7 +11,7 @@ test "localized Quick Fixes replace exactly the selected number, reconnect navig
             let original = exercise(style)
             editor.open(uri, language, original)?
             let report = editor.diagnostics(uri).get()?
-            assert report.diagnostics.len() == 1 && report.diagnostics[0].code == .Some("missing-claim")
+            assert report.diagnostics.len() == 1 && report.diagnostics[0].code == .Some(.Text("missing-claim"))
             let selected = report.diagnostics[0].range
             let expected = std.json.encode(report.diagnostics)
             let heading = editor.symbols(uri)?.get()?[1].selection_range
@@ -41,9 +41,9 @@ test "localized Quick Fixes replace exactly the selected number, reconnect navig
             let fixed = original.replace(digits(9, jp), digits(2, jp))
             assert editor.workspace().documents.get(uri).get()?.text() == fixed
             assert editor.code_actions(uri, selected)?.get()?.is_empty()
-            let definition = editor.definition(uri, selected.start)?.get()?
+            let definition = editor.definition(uri, selected.start)?.get()?.locations()
             assert definition.len() == 1 && definition[0].range == heading
-            let uses = editor.references(uri, heading.start, false)?.get()?
+            let uses = editor.references(uri, position: heading.start, include_declaration: false)?.get()?
             assert uses.len() == 2 && uses[1].range == selected
             editor.change(uri, move [heme.TextEdit { range: selected, new_text: digits(9, jp) }])?
             assert editor.workspace().documents.get(uri).get()?.text() == original

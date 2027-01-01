@@ -1,8 +1,8 @@
 namespace patentls
 
-priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext)
+priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext, mut _client: heme.Client)
     -> heme.Answer<Vec<heme.CodeAction>> {
-    if !request.allows("quickfix") { return .Value([]) }
+    if !ctx.supports_action_edits() || !request.allows("quickfix") { return .Value([]) }
     let doc = ctx.document
     let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Value([]) }
     // A client's diagnostic hints may be stale or from another extension.

@@ -19,7 +19,7 @@ This is an experimental editing aid. It does not give legal advice, assess paten
 
 ## Try it in VS Code
 
-Use Linux x64, Blood 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. CI pins Node 24.13.1 and VS Code 1.151.1. The first build fetches the locked dependencies. Run the following from the repository root.
+Use Linux x64, Blood 0.0.30, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. CI pins Node 24.13.1 and VS Code 1.151.1. The first build fetches the locked dependencies. Run the following from the repository root.
 
 ```sh
 scripts/package.sh
@@ -118,7 +118,7 @@ Both editor tests use disposable profiles and synthetic files in Restricted Mode
 
 For a different LSP client, use `scripts/fetch.sh` followed by `blood build --frozen --release -o heme-patent-lsp`. Start that executable over stdio with one of the language IDs above. The Heme API is experimental. The [manifest](package.blood) and [lock](package.lock) pin an exact public Git revision.
 
-Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/04f3dde9ab2211e85d084fc84b0371df59845585/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/70396398deb96905ba6fb223763d5fe6eb5f3915/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## License
 

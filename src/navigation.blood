@@ -1,6 +1,6 @@
 namespace patentls
 
-priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+priv fn outline(mut session: Session, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let symbols: Vec<heme.DocumentSymbol> = []
     for claim in draft.claims {
@@ -127,7 +127,7 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     .Some(heme.CompletionList { items, is_incomplete })
 }
 
-priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger, mut _client: heme.Client)
     -> heme.Answer<heme.CompletionList> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let .Some(list) = suggestions(ctx.document, draft, point) else { return .Empty }
